@@ -16,9 +16,9 @@ carátula.
 ![audio local](https://img.shields.io/badge/audio-100%25%20local-green)
 ![Vibecoded](https://img.shields.io/badge/vibecoded-con%20Claude-8A2BE2)
 
-<img src="docs/escenas.gif" alt="Las veintiuna escenas de DiskTUI, una tras otra" width="90%">
+<img src="docs/escenas.gif" alt="Las veintitrés escenas de DiskTUI, una tras otra" width="90%">
 
-<sub>Las veintiuna escenas, generadas desde la salida real del programa (`--demo`).</sub>
+<sub>Las veintitrés escenas, generadas desde la salida real del programa (`--demo`).</sub>
 
 **[Instalar](#instalación) · [Usar](#uso) · [Escenas](#escenas) · [Cómo entiende la canción](#cómo-entiende-la-canción) · [Vibecoded](#hecho-con-vibe-coding)**
 
@@ -46,6 +46,8 @@ carátula.
   las letras encendidas, la línea que suena va de subtítulo.
 - 🎤 **Letras sincronizadas** (opcional) que se iluminan mientras se cantan, y un **modo
   karaoke** (`k`) con la línea en grande.
+- ⏰ **Reloj grande** (`o`): deja DiskTUI de fondo como reloj de escritorio; aparece solo
+  cuando la música lleva un rato en pausa.
 - 🔒 **Local y sin cuentas.** El audio se analiza en tu equipo. Las únicas consultas a
   internet son la carátula en modo Spotify y, si las enciendes, las letras.
 
@@ -73,8 +75,10 @@ carátula.
 | 🐟 **Estanque** · kois que nadan entre nenúfares y flores de loto | ⛈️ **Tormenta** · un barco entre olas que crecen con los graves; relámpagos en los clímax |
 | <img src="docs/nieve.png" alt="Pueblo nevado"> | <img src="docs/globos.png" alt="Globos aerostáticos"> |
 | 🏘️ **Pueblo nevado** · las ventanas se encienden durante la canción; en el clímax suena la campana | 🎈 **Globos** · globos aerostáticos sobre un valle; encienden el quemador al pulso |
-| <img src="docs/portada.png" alt="Portada"> | |
-| 💿 **Portada** · la carátula de lo que suena en pixel art, que se enfoca con el coro | |
+| <img src="docs/portada.png" alt="Portada"> | <img src="docs/synthwave.png" alt="Synthwave"> |
+| 💿 **Portada** · la carátula de lo que suena en pixel art, que se enfoca con el coro | 🌇 **Synthwave** · sol retro y una cuadrícula de neón que corre al ritmo |
+| <img src="docs/linternas.png" alt="Linternas"> | |
+| 🏮 **Linternas** · linternas de papel que suben desde un lago y llenan el cielo | |
 
 Con la escena en *automática* (el valor por defecto), cada canción elige la suya según su
 ánimo. La tecla `e` las recorre a mano.
@@ -179,7 +183,7 @@ También se puede saltar el menú desde la línea de comandos:
 | `--lista <escenas>` | En automática, solo estas escenas, separadas por coma: `--lista ruta,bosque,nieve` |
 | `--orden <modo>` | Cómo se turnan en automática: `animo` (por defecto), `azar` u `orden` |
 | `--en-climax` | En automática, cambia también de escena en los clímax |
-| `--escena <nombre>` | `auto` (por defecto: la elige el ánimo), `jardin`, `sistema`, `oceano`, `ciudad`, `fogata`, `tren`, `fondo`, `fuegos`, `cerezos`, `lofi`, `aurora`, `mariposas`, `ruta`, `bosque`, `concierto`, `callejon`, `estanque`, `tormenta`, `nieve`, `globos` o `portada` |
+| `--escena <nombre>` | `auto` (por defecto: la elige el ánimo), `jardin`, `sistema`, `oceano`, `ciudad`, `fogata`, `tren`, `fondo`, `fuegos`, `cerezos`, `lofi`, `aurora`, `mariposas`, `ruta`, `bosque`, `concierto`, `callejon`, `estanque`, `tormenta`, `nieve`, `globos`, `portada`, `synthwave` o `linternas` |
 | `--flores <n>` | Flores del jardín, de 1 a 3. Por defecto 3 |
 | `--petalos <n>` | Pétalos de la flor principal, de 3 a 12 |
 | `--velocidad <x>` | Qué tan rápido crece la escena. `2` = el doble. Por defecto 1 |
@@ -192,6 +196,7 @@ También se puede saltar el menú desde la línea de comandos:
 | `--letras` | Letras sincronizadas desde LRCLIB |
 | `--ahorro` | Gasta menos batería: 30 FPS como máximo |
 | `--dormir <minutos>` | Temporizador para dormir: baja el volumen al final y pausa |
+| `--reloj` | Empieza con el reloj grande encendido (para dejarlo de fondo) |
 | `--hora-real` | El cielo sigue la hora de tu reloj |
 | `--hora <HH:MM>` | Fija la hora del cielo, para probar |
 | `--transicion <nombre>` | Entre canciones: `auto` (una distinta cada vez), `fundido`, `mariposas`, `petalos`, `iris`, `ola` o `destellos` |
@@ -202,7 +207,7 @@ También se puede saltar el menú desde la línea de comandos:
 | --- | --- |
 | `x` | Sacar de tu lista la escena que se ve (o agregarla, si no estaba) |
 | `E` | Fijar la escena que se ve para esta canción: en automática siempre saldrá con esa (`E` otra vez la suelta) |
-| `e` | Cambiar de escena: automática, jardín, sistema solar, océano, ciudad, fogata, tren, fondo del mar, fuegos artificiales, cerezos, cuarto lofi, aurora boreal, mariposas, ruta costera, bosque, concierto, callejón, estanque, tormenta, pueblo nevado, globos, portada |
+| `e` | Cambiar de escena: automática, jardín, sistema solar, océano, ciudad, fogata, tren, fondo del mar, fuegos artificiales, cerezos, cuarto lofi, aurora boreal, mariposas, ruta costera, bosque, concierto, callejón, estanque, tormenta, pueblo nevado, globos, portada, synthwave, linternas |
 | `←` / `→` | Retroceder / adelantar 10 segundos (archivo, Spotify, Apple Music) |
 | `g` | Grabar un GIF de 8 segundos en `~/Pictures/DiskTUI` (`g` otra vez lo corta antes) |
 | `v` | Grabar un GIF vertical (9:16) con carátula y título, para historias |
@@ -214,6 +219,7 @@ También se puede saltar el menú desde la línea de comandos:
 | `a` | Aleatorio en Spotify o Apple Music (encender o apagar) |
 | `r` | Repetir en Spotify (sí o no) o Apple Music (lista, canción, nada) |
 | `z` | Temporizador para dormir: 15, 30, 45, 60, 90 minutos o apagado |
+| `o` | Reloj grande: la hora en dígitos de píxeles sobre la escena. Aparece solo tras 45 s en pausa |
 | click | La escena responde donde hiciste click |
 | `d` | Panel de detalles: qué entendió de la canción, la fuente de audio y los avisos completos. Con el panel abierto, `1`–`5` corrigen el ánimo y `0` lo devuelve a automático |
 | `n` / `p` | Canción siguiente / anterior (Spotify y Apple Music) |
@@ -304,14 +310,14 @@ varias escenas, cada canción se queda siempre con la misma:
 | Ánimo | Escena |
 | --- | --- |
 | alegre | 🌼 jardín al sol, 🎆 fuegos artificiales, 🌸 cerezos, 🦋 mariposas, 🚗 ruta costera, 🌳 bosque, 🐟 estanque, 🎤 concierto, 🎈 globos o 💿 portada |
-| serena | 🔥 fogata al atardecer, 🪼 fondo del mar, 🌸 cerezos, 🌌 aurora boreal, 🦋 mariposas, 🌳 bosque, 🐟 estanque, 🏘️ pueblo nevado o 🎈 globos |
-| nostálgica | 🪐 sistema solar, 🚆 tren nocturno, 🎆 fuegos artificiales, 🐈 cuarto lofi, 🌌 aurora boreal, 🚗 ruta costera de noche, 🏮 callejón, 🏘️ pueblo nevado o 💿 portada |
-| triste | ⛵ océano con lluvia, 🚆 tren bajo la lluvia, 🐈 cuarto lofi, 🏮 callejón o 🏘️ pueblo nevado |
-| intensa | 🌆 ciudad con tormenta, 🚗 ruta costera a toda velocidad, 🎤 concierto o ⛈️ tormenta en alta mar |
+| serena | 🔥 fogata al atardecer, 🪼 fondo del mar, 🌸 cerezos, 🌌 aurora boreal, 🦋 mariposas, 🌳 bosque, 🐟 estanque, 🏘️ pueblo nevado, 🎈 globos o 🏮 linternas |
+| nostálgica | 🪐 sistema solar, 🚆 tren nocturno, 🎆 fuegos artificiales, 🐈 cuarto lofi, 🌌 aurora boreal, 🚗 ruta costera de noche, 🏮 callejón, 🏘️ pueblo nevado, 💿 portada, 🌇 synthwave o 🏮 linternas |
+| triste | ⛵ océano con lluvia, 🚆 tren bajo la lluvia, 🐈 cuarto lofi, 🏮 callejón, 🏘️ pueblo nevado o 🏮 linternas |
+| intensa | 🌆 ciudad con tormenta, 🚗 ruta costera a toda velocidad, 🎤 concierto, ⛈️ tormenta en alta mar o 🌇 synthwave |
 
 La elección se hace una vez por canción, cuando el análisis ya es fiable: de inmediato en
 modo archivo, a los ~20 segundos en Spotify. Las escenas se funden una en otra. La tecla
-`e` recorre automática y las veintiuna escenas.
+`e` recorre automática y las veintitrés escenas.
 
 ### Tu lista de escenas
 
@@ -377,6 +383,8 @@ Con el mouse, un click hace que la escena responda donde lo hiciste:
 | pueblo nevado | se enciende la casa entera y se levanta un remolino de nieve |
 | globos | despega un globo nuevo desde ahí |
 | portada | un brillo cruza la carátula y salen motas de sus colores |
+| synthwave | en el cielo, una estrella fugaz; en el piso, la cuadrícula cambia de color |
+| linternas | suelta una linterna: al cielo, o a flotar si es sobre el lago |
 
 ### Tarjeta de la canción
 
@@ -696,6 +704,35 @@ Un velero zarpa al empezar la canción y llega al faro cuando termina.
 
 </details>
 
+<details>
+<summary><b>🌇 Synthwave</b></summary>
+
+| Señal | Qué hace |
+| --- | --- |
+| Tempo e intensidad | Qué tan rápido corre la cuadrícula hacia ti |
+| Pulso | Las líneas de la cuadrícula y el borde de los cerros se encienden |
+| Cambio de sección | La cuadrícula pasa de cian a magenta, o al revés |
+| **Clímax** | El cielo destella, cambia el color y cruzan estrellas fugaces |
+| Graves | Las palmeras se mecen |
+
+</details>
+
+<details>
+<summary><b>🏮 Linternas</b></summary>
+
+| Señal | Qué hace |
+| --- | --- |
+| Pulso | Sale una linterna desde la orilla (más seguido si la canción es intensa) |
+| Avance de la canción | Salen cada vez más: el cielo se va llenando |
+| **Clímax** | Una tanda grande de linternas a la vez |
+| Tiempo | Cada linterna sube, se aleja y se achica hasta parecer una estrella |
+| Viento | Hacia dónde derivan las linternas y los farolitos del lago |
+| Canción nueva | Farolitos nuevos flotando en el lago |
+
+Siempre es de noche, aunque el resto de las escenas siga el ánimo o la hora.
+
+</details>
+
 ## Cómo detecta los clímax
 
 Las tres bandas se normalizan cuadro a cuadro, así que por sí solas no distinguen un verso
@@ -843,6 +880,9 @@ flowchart LR
 | `src/koi.rs` | Escena estanque: kois, nenúfares y ondas |
 | `src/storm.rs` | Escena tormenta: barco, olas, relámpagos y faro |
 | `src/snow.rs` | Escena pueblo nevado: casas, iglesia, nieve y humo |
+| `src/synth.rs` | Escena synthwave: sol a franjas, cerros y cuadrícula de neón en perspectiva |
+| `src/lanterns.rs` | Escena linternas: linternas que suben y se alejan, lago con reflejos |
+| `src/bigclock.rs` | Reloj grande (tecla `o`) |
 | `src/album.rs` | Escena portada: la carátula en pixel art, con halo, reflejo y barras |
 | `src/pins.rs` | Escenas fijadas por canción (tecla `E`) |
 | `src/balloons.rs` | Escena globos: globos aerostáticos sobre un valle de cultivos |

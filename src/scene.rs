@@ -50,11 +50,13 @@ pub enum SceneKind {
     Village,
     Balloons,
     Album,
+    Synth,
+    Lanterns,
 }
 
 impl SceneKind {
     /// Todas las escenas, en el orden de la tecla `e`.
-    pub const ALL: [SceneKind; 21] = [
+    pub const ALL: [SceneKind; 23] = [
         SceneKind::Garden,
         SceneKind::Cosmos,
         SceneKind::Ocean,
@@ -76,6 +78,8 @@ impl SceneKind {
         SceneKind::Village,
         SceneKind::Balloons,
         SceneKind::Album,
+        SceneKind::Synth,
+        SceneKind::Lanterns,
     ];
 
     /// Las letras van arriba: abajo está lo importante de la escena (el tocadiscos).
@@ -105,6 +109,8 @@ impl SceneKind {
             "nieve" | "pueblo" | "invierno" | "snow" => Some(SceneKind::Village),
             "globos" | "globo" | "balloons" => Some(SceneKind::Balloons),
             "portada" | "caratula" | "carátula" | "album" | "cover" => Some(SceneKind::Album),
+            "synthwave" | "neon" | "neón" | "retro" | "ochentas" => Some(SceneKind::Synth),
+            "linternas" | "linterna" | "faroles" | "lanterns" => Some(SceneKind::Lanterns),
             "oceano" | "océano" | "mar" | "velero" | "ocean" => Some(SceneKind::Ocean),
             _ => None,
         }
@@ -134,6 +140,8 @@ impl SceneKind {
             SceneKind::Village => "pueblo nevado",
             SceneKind::Balloons => "globos",
             SceneKind::Album => "portada",
+            SceneKind::Synth => "synthwave",
+            SceneKind::Lanterns => "linternas",
         }
     }
 
@@ -161,6 +169,8 @@ impl SceneKind {
             SceneKind::Village => "nieve",
             SceneKind::Balloons => "globos",
             SceneKind::Album => "portada",
+            SceneKind::Synth => "synthwave",
+            SceneKind::Lanterns => "linternas",
         }
     }
 
@@ -169,10 +179,10 @@ impl SceneKind {
     pub fn for_mood_all(mood: Mood) -> &'static [SceneKind] {
         match mood {
             Mood::Happy => &[SceneKind::Garden, SceneKind::Fireworks, SceneKind::Sakura, SceneKind::Meadow, SceneKind::Coast, SceneKind::Forest, SceneKind::Concert, SceneKind::Pond, SceneKind::Balloons, SceneKind::Album],
-            Mood::Serene => &[SceneKind::Campfire, SceneKind::Reef, SceneKind::Sakura, SceneKind::Aurora, SceneKind::Meadow, SceneKind::Forest, SceneKind::Pond, SceneKind::Village, SceneKind::Balloons],
-            Mood::Sad => &[SceneKind::Ocean, SceneKind::Train, SceneKind::Lofi, SceneKind::Alley, SceneKind::Village],
-            Mood::Nostalgic => &[SceneKind::Cosmos, SceneKind::Train, SceneKind::Fireworks, SceneKind::Lofi, SceneKind::Aurora, SceneKind::Coast, SceneKind::Alley, SceneKind::Village, SceneKind::Album],
-            Mood::Intense => &[SceneKind::City, SceneKind::Coast, SceneKind::Concert, SceneKind::Storm],
+            Mood::Serene => &[SceneKind::Campfire, SceneKind::Reef, SceneKind::Sakura, SceneKind::Aurora, SceneKind::Meadow, SceneKind::Forest, SceneKind::Pond, SceneKind::Village, SceneKind::Balloons, SceneKind::Lanterns],
+            Mood::Sad => &[SceneKind::Ocean, SceneKind::Train, SceneKind::Lofi, SceneKind::Alley, SceneKind::Village, SceneKind::Lanterns],
+            Mood::Nostalgic => &[SceneKind::Cosmos, SceneKind::Train, SceneKind::Fireworks, SceneKind::Lofi, SceneKind::Aurora, SceneKind::Coast, SceneKind::Alley, SceneKind::Village, SceneKind::Album, SceneKind::Synth, SceneKind::Lanterns],
+            Mood::Intense => &[SceneKind::City, SceneKind::Coast, SceneKind::Concert, SceneKind::Storm, SceneKind::Synth],
         }
     }
 
@@ -227,7 +237,7 @@ impl SceneChoice {
     }
 
     /// Orden en que se recorren las opciones, en el menú y con la tecla `e`.
-    const ORDER: [SceneChoice; 22] = [
+    const ORDER: [SceneChoice; 24] = [
         SceneChoice::Auto,
         SceneChoice::Fixed(SceneKind::Garden),
         SceneChoice::Fixed(SceneKind::Cosmos),
@@ -250,6 +260,8 @@ impl SceneChoice {
         SceneChoice::Fixed(SceneKind::Village),
         SceneChoice::Fixed(SceneKind::Balloons),
         SceneChoice::Fixed(SceneKind::Album),
+        SceneChoice::Fixed(SceneKind::Synth),
+        SceneChoice::Fixed(SceneKind::Lanterns),
     ];
 
     /// Avanza (`step` = 1) o retrocede (−1) en el orden, dando la vuelta en los extremos.
@@ -281,12 +293,12 @@ mod tests {
     fn choice_cycles_through_every_scene_and_back_to_auto() {
         let mut choice = SceneChoice::Auto;
         let mut seen = Vec::new();
-        for _ in 0..22 {
+        for _ in 0..24 {
             seen.push(choice);
             choice = choice.next();
         }
         assert_eq!(choice, SceneChoice::Auto);
-        assert_eq!(seen.len(), 22);
+        assert_eq!(seen.len(), 24);
         for kind in SceneKind::ALL {
             assert!(seen.contains(&SceneChoice::Fixed(kind)));
             assert_eq!(SceneChoice::parse(kind.key()), Some(SceneChoice::Fixed(kind)));
@@ -299,7 +311,7 @@ mod tests {
             assert_eq!(choice.step(-1).step(1), choice);
         }
         assert_eq!(SceneChoice::Auto.step(1), SceneChoice::Fixed(SceneKind::Garden));
-        assert_eq!(SceneChoice::Auto.step(-1), SceneChoice::Fixed(SceneKind::Album));
+        assert_eq!(SceneChoice::Auto.step(-1), SceneChoice::Fixed(SceneKind::Lanterns));
         // Todas las escenas están en el orden.
         for kind in SceneKind::ALL {
             assert!(SceneChoice::ORDER.contains(&SceneChoice::Fixed(kind)), "{kind:?}");

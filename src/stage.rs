@@ -16,6 +16,8 @@ use crate::ocean::Ocean;
 use crate::palette::Palette;
 use crate::reef::Reef;
 use crate::coast::Coast;
+use crate::lanterns::Lanterns;
+use crate::synth::Synth;
 use crate::album::Album;
 use crate::balloons::Balloons;
 use crate::snow::Village;
@@ -43,6 +45,8 @@ pub struct Stage {
     meadow: Meadow,
     coast: Coast,
     forest: Forest,
+    lanterns: Lanterns,
+    synth: Synth,
     album: Album,
     balloons: Balloons,
     snow: Village,
@@ -70,6 +74,8 @@ impl Stage {
             meadow: Meadow::new(seed),
             coast: Coast::new(seed),
             forest: Forest::new(seed),
+            lanterns: Lanterns::new(seed),
+            synth: Synth::new(seed),
             album: Album::new(seed),
             balloons: Balloons::new(seed),
             snow: Village::new(seed),
@@ -115,7 +121,7 @@ impl Stage {
     }
 
     /// El cielo compartido de cada escena que lo tiene.
-    fn sceneries(&mut self) -> [&mut Scenery; 20] {
+    fn sceneries(&mut self) -> [&mut Scenery; 22] {
         [
             &mut self.garden.scenery,
             &mut self.ocean.scenery,
@@ -137,10 +143,12 @@ impl Stage {
             &mut self.snow.scenery,
             &mut self.balloons.scenery,
             &mut self.album.scenery,
+            &mut self.synth.scenery,
+            &mut self.lanterns.scenery,
         ]
     }
 
-    fn all(&mut self) -> [&mut dyn Scene; 21] {
+    fn all(&mut self) -> [&mut dyn Scene; 23] {
         [
             &mut self.garden,
             &mut self.cosmos,
@@ -163,6 +171,8 @@ impl Stage {
             &mut self.snow,
             &mut self.balloons,
             &mut self.album,
+            &mut self.synth,
+            &mut self.lanterns,
         ]
     }
 
@@ -198,6 +208,8 @@ impl Stage {
             SceneKind::Meadow => &mut self.meadow,
             SceneKind::Coast => &mut self.coast,
             SceneKind::Forest => &mut self.forest,
+            SceneKind::Lanterns => &mut self.lanterns,
+            SceneKind::Synth => &mut self.synth,
             SceneKind::Album => &mut self.album,
             SceneKind::Balloons => &mut self.balloons,
             SceneKind::Village => &mut self.snow,
@@ -225,6 +237,8 @@ impl Stage {
             SceneKind::Meadow => self.meadow.draw(canvas, pal),
             SceneKind::Coast => self.coast.draw(canvas, pal),
             SceneKind::Forest => self.forest.draw(canvas, pal),
+            SceneKind::Lanterns => self.lanterns.draw(canvas, pal),
+            SceneKind::Synth => self.synth.draw(canvas, pal),
             SceneKind::Album => self.album.draw(canvas, pal),
             SceneKind::Balloons => self.balloons.draw(canvas, pal),
             SceneKind::Village => self.snow.draw(canvas, pal),

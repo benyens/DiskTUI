@@ -21,8 +21,11 @@ mod idle;
 mod karaoke;
 mod lyrics;
 mod coast;
+mod lanterns;
+mod synth;
 mod album;
 mod balloons;
+mod bigclock;
 mod snow;
 mod storm;
 mod koi;
@@ -110,7 +113,7 @@ OPCIONES
   --escena <nombre>         auto (según el ánimo), jardin, sistema, oceano, ciudad,
                             fogata, tren, fondo, fuegos, cerezos, lofi, aurora, mariposas,
                             ruta, bosque, concierto, callejon, estanque, tormenta,
-                            nieve, globos o portada
+                            nieve, globos, portada, synthwave o linternas
   --fps <n>                 Cuadros por segundo (por defecto 60)
   --petalos <n>             Pétalos de la flor principal, 3 a 12 (por defecto según la canción)
   --flores <n>              Cantidad de flores, 1 a 3 (por defecto 3)
@@ -124,6 +127,7 @@ OPCIONES
   --letras                  Letras sincronizadas desde LRCLIB (pide la letra a internet)
   --ahorro                  Gasta menos batería: 30 FPS como máximo
   --dormir <minutos>        Temporizador: baja el volumen al final y pausa
+  --reloj                   Muestra la hora en grande sobre la escena (tecla o)
   --hora <HH:MM>            Fija la hora del cielo (para probar cómo se ve)
   --transicion <nombre>     Entre canciones: auto (una distinta cada vez), fundido,
                             mariposas, petalos, iris, ola o destellos
@@ -154,6 +158,7 @@ TECLAS
   a          aleatorio en Spotify o Apple Music (encender o apagar)
   r          repetir en Spotify o Apple Music
   z          temporizador para dormir: 15, 30, 45, 60, 90 minutos o apagado
+  o          reloj grande (aparece solo tras un rato en pausa)
   m          volver al menú
 ";
 
@@ -196,6 +201,8 @@ struct Args {
     saver: bool,
     /// Temporizador para dormir, en minutos.
     sleep: Option<u32>,
+    /// `--reloj`: la hora en grande sobre la escena.
+    big_clock: bool,
     /// Modo mini, para un panel chico: HUD de una línea, una flor, 30 FPS.
     mini: bool,
     device: Option<String>,
@@ -229,6 +236,7 @@ fn parse_args() -> Result<Args> {
         lyrics: false,
         saver: false,
         sleep: None,
+        big_clock: false,
         mini: false,
         device: None,
         global: false,
@@ -262,6 +270,7 @@ fn parse_args() -> Result<Args> {
             "--hora-real" => args.clock = true,
             "--letras" => args.lyrics = true,
             "--ahorro" => args.saver = true,
+            "--reloj" => args.big_clock = true,
             "--dormir" => args.sleep = Some(value("--dormir")?.parse::<u32>()?.clamp(1, 600)),
             "--hora" => {
                 let text = value("--hora")?;
@@ -283,7 +292,7 @@ fn parse_args() -> Result<Args> {
                 let name = value("--escena")?;
                 args.scene = Some(
                     SceneChoice::parse(&name)
-                        .ok_or_else(|| anyhow::anyhow!("escena desconocida: {name} (usa auto, jardin, sistema, oceano, ciudad, fogata, tren, fondo, fuegos, cerezos, lofi, aurora, mariposas, ruta, bosque, concierto, callejon, estanque, tormenta, nieve, globos o portada)"))?,
+                        .ok_or_else(|| anyhow::anyhow!("escena desconocida: {name} (usa auto, jardin, sistema, oceano, ciudad, fogata, tren, fondo, fuegos, cerezos, lofi, aurora, mariposas, ruta, bosque, concierto, callejon, estanque, tormenta, nieve, globos, portada, synthwave o linternas)"))?,
                 );
             }
             "--lista" => {
@@ -358,6 +367,7 @@ struct RunOptions {
     lyrics: bool,
     energy: power::Energy,
     sleep: Option<u32>,
+    big_clock: bool,
     mini: bool,
     /// Al terminar la canción se vuelve al menú en vez de salir.
     from_menu: bool,
@@ -536,6 +546,7 @@ fn launch(
             lyrics: settings.lyrics,
             energy: settings.energy,
             sleep: args.sleep,
+            big_clock: args.big_clock,
             mini: args.mini,
             from_menu,
         };
@@ -577,6 +588,8 @@ fn run(
     let mut show_lyrics = args.lyrics;
     // Karaoke: la letra en grande al centro (necesita las letras encendidas).
     let mut karaoke = false;
+    // Reloj grande: pedido con `o` (o `--reloj`); además aparece solo tras un rato en pausa.
+    let mut big_clock = args.big_clock;
     let mut lyric_wanted: Option<lyrics::Request> = None;
     let mut lyric_text: Option<lyrics::Lyrics> = None;
     // Al encenderlas con `l` se avisa si la canción no tiene letra.
@@ -676,6 +689,11 @@ fn run(
                     KeyCode::Char('-') | KeyCode::Char('_') => session.change_volume(-1),
                     KeyCode::Char('h') => show_hud = !show_hud,
                     KeyCode::Char('c') => show_cover = !show_cover,
+                    KeyCode::Char('o') => {
+                        big_clock = !big_clock;
+                        let text = if big_clock { "reloj: encendido" } else { "reloj: apagado" };
+                        notice = Some((text.to_string(), Instant::now()));
+                    }
                     KeyCode::Char('z') => {
                         sleep = sleep::Sleep::next(sleep.as_ref()).map(sleep::Sleep::new);
                         let text = match &sleep {
@@ -1076,8 +1094,17 @@ fn run(
         card_clock = card_clock.map(|t| t + dt).filter(|t| *t < ui::CARD_SECONDS);
         let card_alpha = if show_card && !args.mini { card_clock.map(ui::card_alpha).unwrap_or(0.0) } else { 0.0 };
         // Karaoke: la línea actual en grande al centro; la siguiente va debajo, chica.
+        // Reloj grande: si está, va en vez del karaoke (en pausa no hay nada que cantar).
+        let clock_below = if big_clock || paused_for > bigclock::AFTER_PAUSE {
+            use chrono::Timelike;
+            let now = chrono::Local::now();
+            let face = bigclock::text(now.hour(), now.minute(), now.nanosecond() < 500_000_000);
+            bigclock::draw(&mut canvas, &face, &palette)
+        } else {
+            None
+        };
         let karaoke_below = match lyric_now {
-            Some((current_line, _, progress)) if karaoke && !current_line.is_empty() => karaoke::draw(&mut canvas, current_line, progress, &palette),
+            Some((current_line, _, progress)) if karaoke && clock_below.is_none() && !current_line.is_empty() => karaoke::draw(&mut canvas, current_line, progress, &palette),
             _ => None,
         };
         if let Some((current_line, next_line, _)) = lyric_now
@@ -1109,7 +1136,13 @@ fn run(
                 let card = ui::Card { title: &current.title, artist: &current.artist, alpha: card_alpha, pal: &palette, mode };
                 ui::draw_card(frame.buffer_mut(), plant_area, &card);
             }
-            if let (Some(row), Some((_, next_line, _))) = (karaoke_below, lyric_now) {
+            if let Some(row) = clock_below {
+                let date = summary::pretty_date(&paths::today());
+                ui::draw_centered_dim(frame.buffer_mut(), plant_area, row, &date, mode);
+                if !session.playing() {
+                    ui::draw_centered_dim(frame.buffer_mut(), plant_area, row + 1, "en pausa", mode);
+                }
+            } else if let (Some(row), Some((_, next_line, _))) = (karaoke_below, lyric_now) {
                 ui::draw_centered_dim(frame.buffer_mut(), plant_area, row, next_line, mode);
             } else if let Some((current_line, next_line, progress)) = lyric_now {
                 let line = ui::LyricsLine { top: active.lyrics_on_top(), current: current_line, next: next_line, progress, pal: &palette, mode };
@@ -1250,7 +1283,18 @@ fn dump_frame(secs: f32, w: u16, h: u16, args: &Args) -> String {
     stage.draw(kind, &mut canvas, &palette);
     let area = Rect::new(0, 0, w, h);
     let mut buf = Buffer::empty(area);
+    // Con `--reloj`, la hora en grande, como en el reproductor.
+    let clock_below = if args.big_clock {
+        use chrono::Timelike;
+        let now = chrono::Local::now();
+        bigclock::draw(&mut canvas, &bigclock::text(now.hour(), now.minute(), true), &palette)
+    } else {
+        None
+    };
     canvas.render(&mut buf, Rect { height: h - hud_rows, ..area }, ColorMode::True);
+    if let Some(row) = clock_below {
+        ui::draw_centered_dim(&mut buf, Rect { height: h - hud_rows, ..area }, row, &summary::pretty_date(&paths::today()), ColorMode::True);
+    }
     if hud_rows > 0 {
         let hud = ui::Hud {
             session: &session,

@@ -794,7 +794,12 @@ mod tests {
 
     #[test]
     fn cleans_dragged_paths() {
-        assert_eq!(clean_path("/a/Mi\\ Cancion\\ \\(vivo\\).mp3 "), "/a/Mi Cancion (vivo).mp3");
+        if cfg!(windows) {
+            // En Windows la barra invertida separa carpetas: se deja tal cual.
+            assert_eq!(clean_path("C:\\Musica\\Mi tema.mp3 "), "C:\\Musica\\Mi tema.mp3");
+        } else {
+            assert_eq!(clean_path("/a/Mi\\ Cancion\\ \\(vivo\\).mp3 "), "/a/Mi Cancion (vivo).mp3");
+        }
         assert_eq!(clean_path("'/a/Mi Cancion.mp3'"), "/a/Mi Cancion.mp3");
         assert_eq!(clean_path("\"/a/b.flac\""), "/a/b.flac");
         assert_eq!(clean_path("/a/sin-espacios.ogg"), "/a/sin-espacios.ogg");

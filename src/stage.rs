@@ -471,7 +471,7 @@ mod bench_terminal {
             }
             let start = std::time::Instant::now();
             let mut canvas = Canvas::new(w as usize, h as usize);
-            let mut stage = Stage::new(3, Garden::new(3, 3, None));
+            let stage = Stage::new(3, Garden::new(3, 3, None));
             stage.draw(SceneKind::Coast, &mut canvas, &pal);
             for i in 0..60 {
                 filter.apply(&mut canvas, i as f32 / 60.0);

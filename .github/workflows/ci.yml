@@ -1,0 +1,35 @@
+# Pruebas en cada push: compila y corre las pruebas en Linux, macOS y Windows.
+name: Pruebas
+
+on:
+  push:
+    branches: [main, escena-automatica]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Pruebas (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Audio para Linux (ALSA)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Compilar
+        run: cargo build --release --locked
+      - name: Pruebas
+        run: cargo test --release --locked
+      # Avisos de clippy: se muestran, pero no frenan (cada versión nueva de Rust trae
+      # avisos nuevos y no queremos que eso deje las pruebas en rojo).
+      - name: Clippy
+        run: cargo clippy --release --all-targets --locked
+        continue-on-error: true

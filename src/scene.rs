@@ -429,7 +429,7 @@ mod tests {
         assert_eq!(a, SceneKind::salt("Banda", "Tema uno"));
         assert_ne!(a, SceneKind::salt("Banda", "Tema dos"));
         let picks: std::collections::HashSet<SceneKind> =
-            (0..20).map(|i| SceneKind::for_song(Mood::Serene, SceneKind::salt("x", &i.to_string()))).collect();
+            (0..200).map(|i| SceneKind::for_song(Mood::Serene, SceneKind::salt("x", &i.to_string()))).collect();
         assert_eq!(picks.len(), SceneKind::for_mood_all(Mood::Serene).len(), "{picks:?}");
         let first = SceneKind::for_song(Mood::Intense, a);
         for _ in 0..3 {

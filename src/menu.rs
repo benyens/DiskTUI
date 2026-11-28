@@ -63,6 +63,8 @@ pub struct Settings {
     pub energy: crate::power::Energy,
     /// Filtro de imagen para todas las escenas (tecla `i`).
     pub filter: crate::filter::Filter,
+    /// Minijuego de ritmo: corrección de sincronía en milisegundos (teclas `[` y `]`).
+    pub rhythm_offset_ms: i32,
 }
 
 impl Source {
@@ -95,6 +97,7 @@ impl Default for Settings {
             lyrics: false,
             energy: crate::power::Energy::Auto,
             filter: crate::filter::Filter::None,
+            rhythm_offset_ms: 0,
         }
     }
 }
@@ -157,6 +160,7 @@ impl Settings {
                 "cielo" => s.clock = value == "reloj",
                 "letras" => s.lyrics = value == "si",
                 "energia" => s.energy = crate::power::Energy::parse(value).unwrap_or(crate::power::Energy::Auto),
+                "desfase" => s.rhythm_offset_ms = value.parse::<i32>().unwrap_or(0).clamp(-400, 400),
                 "filtro" => s.filter = crate::filter::Filter::parse(value).unwrap_or(crate::filter::Filter::None),
                 "transicion" => s.transition = crate::transition::Choice::parse(value).unwrap_or(crate::transition::Choice::Auto),
                 _ => {}
@@ -169,7 +173,7 @@ impl Settings {
 
     pub fn serialize(&self) -> String {
         format!(
-            "fuente={}\narchivo={}\nescena={}\nlista={}\norden={}\nclimax={}\nflores={}\nvelocidad={}\ncaptura={}\nanimo={}\ncaratula={}\ntarjeta={}\ntransicion={}\ncielo={}\nletras={}\nenergia={}\nfiltro={}\n",
+            "fuente={}\narchivo={}\nescena={}\nlista={}\norden={}\nclimax={}\nflores={}\nvelocidad={}\ncaptura={}\nanimo={}\ncaratula={}\ntarjeta={}\ntransicion={}\ncielo={}\nletras={}\nenergia={}\nfiltro={}\ndesfase={}\n",
             match self.source {
                 Source::Spotify => "spotify",
                 Source::Music => "music",
@@ -192,6 +196,7 @@ impl Settings {
             if self.lyrics { "si" } else { "no" },
             self.energy.key(),
             self.filter.key(),
+            self.rhythm_offset_ms,
         )
     }
 }
@@ -811,6 +816,7 @@ mod tests {
             lyrics: true,
             energy: crate::power::Energy::Saver,
             filter: crate::filter::Filter::Crt,
+            rhythm_offset_ms: -30,
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
     }

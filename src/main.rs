@@ -52,6 +52,7 @@ mod poster;
 mod postcard;
 mod power;
 mod reef;
+mod rhythm;
 mod sakura;
 mod render;
 mod scene;
@@ -144,6 +145,7 @@ TECLAS
   + / -      volumen        h         mostrar u ocultar el HUD
   e          cambiar de escena (automática y todas las escenas)
   /          cartelera de escenas: todas en vivo, con búsqueda
+  j          minijuego de ritmo: ← ↓ ↑ → al compás ([ ] sincronía, Esc sale del juego)
   x          sacar de tu lista la escena que se ve (o agregarla)
   E          fijar la escena que se ve para esta canción (o soltarla)
   g          grabar un GIF de 8 segundos en ~/Pictures/DiskTUI
@@ -381,6 +383,7 @@ struct RunOptions {
     sleep: Option<u32>,
     big_clock: bool,
     filter: filter::Filter,
+    rhythm_offset: f32,
     mini: bool,
     /// Al terminar la canción se vuelve al menú en vez de salir.
     from_menu: bool,
@@ -564,6 +567,7 @@ fn launch(
             sleep: args.sleep,
             big_clock: args.big_clock,
             filter: settings.filter,
+            rhythm_offset: settings.rhythm_offset_ms as f32 / 1000.0,
             mini: args.mini,
             from_menu,
         };
@@ -612,6 +616,10 @@ fn run(
     let filter_clock = Instant::now();
     // Cartelera de escenas (tecla `/`) y sus lienzos de trabajo.
     let mut gallery: Option<gallery::Gallery> = None;
+    // Minijuego de ritmo (tecla `j`), con los récords de cada canción.
+    let mut game: Option<rhythm::Rhythm> = None;
+    let mut scores = rhythm::Scores::load();
+    let mut rhythm_offset = args.rhythm_offset;
     let (mut gallery_hero, mut gallery_thumb) = (Canvas::new(1, 1), Canvas::new(1, 1));
     let mut lyric_wanted: Option<lyrics::Request> = None;
     let mut lyric_text: Option<lyrics::Lyrics> = None;
@@ -711,6 +719,31 @@ fn run(
                     }
                     continue;
                 }
+                // Jugando: las flechas son los carriles, Esc sale del juego, [ ] la sincronía.
+                if let Some(g) = game.as_mut() {
+                    if let Some(lane) = rhythm::lane_of(key.code) {
+                        let late = if session.playing() { last.elapsed().as_secs_f32() } else { 0.0 };
+                        g.press(lane, g.time + late);
+                        continue;
+                    }
+                    match key.code {
+                        KeyCode::Esc => {
+                            game = None;
+                            notice = Some(("minijuego: fuera".to_string(), Instant::now()));
+                            continue;
+                        }
+                        KeyCode::Char('[') | KeyCode::Char(']') => {
+                            let step = if key.code == KeyCode::Char(']') { 0.01 } else { -0.01 };
+                            rhythm_offset = (rhythm_offset + step).clamp(-0.4, 0.4);
+                            g.offset = rhythm_offset;
+                            let mut saved = Settings::load();
+                            saved.rhythm_offset_ms = (rhythm_offset * 1000.0).round() as i32;
+                            saved.save();
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
                 match key.code {
                     KeyCode::Char('q') | KeyCode::Esc => {
                         finish_gif(recording.take(), gif_job.take());
@@ -794,6 +827,10 @@ fn run(
                         notice = Some((text.to_string(), Instant::now()));
                     }
                     KeyCode::Char('/') => gallery = Some(gallery::Gallery::new(choice)),
+                    KeyCode::Char('j') => {
+                        game = Some(rhythm::Rhythm::new(tracks_seen.wrapping_mul(7919) ^ 0x51DE, rhythm_offset));
+                        notice = Some(("minijuego: ← ↓ ↑ → cuando la flecha llega a la línea · Esc para salir".to_string(), Instant::now()));
+                    }
                     KeyCode::Char('e') => {
                         choice = choice.next();
                         chosen_for_track = false;
@@ -1096,6 +1133,10 @@ fn run(
         }
         let sleep_sky = sleep.as_ref().and_then(sleep::Sleep::sky_hour);
         stage.set_clock(sleep_sky.or(args.clock.map(|fixed| fixed.unwrap_or_else(paths::hour_now))));
+        if let Some(g) = game.as_mut() {
+            g.follow(&current.artist, &current.title, &mut scores);
+            g.update(dt, &tick.bands, session.playing());
+        }
         stage.update(&frame, canvas.w, canvas.h);
         stage.draw(active, &mut canvas, &palette);
         if let Some((from, tr)) = &scene_fade {
@@ -1145,6 +1186,11 @@ fn run(
             gif_job = recording.take().map(postcard::Recording::finish);
             notice = Some(("guardando el GIF…".to_string(), Instant::now()));
         }
+        // El minijuego va encima de la escena (después de grabar: los GIF quedan limpios).
+        if let Some(g) = &game {
+            g.draw(&mut canvas, &palette);
+        }
+        let game_waiting = song.bpm <= 0.0 || song.tempo_confidence <= 0.15;
         // Tarjeta de canción (después de grabar: los GIF quedan limpios).
         card_clock = card_clock.map(|t| t + dt).filter(|t| *t < ui::CARD_SECONDS);
         let card_alpha = if show_card && !args.mini { card_clock.map(ui::card_alpha).unwrap_or(0.0) } else { 0.0 };
@@ -1159,7 +1205,7 @@ fn run(
             None
         };
         let karaoke_below = match lyric_now {
-            Some((current_line, _, progress)) if karaoke && clock_below.is_none() && !current_line.is_empty() => karaoke::draw(&mut canvas, current_line, progress, &palette),
+            Some((current_line, _, progress)) if karaoke && game.is_none() && clock_below.is_none() && !current_line.is_empty() => karaoke::draw(&mut canvas, current_line, progress, &palette),
             _ => None,
         };
         if let Some((current_line, next_line, _)) = lyric_now
@@ -1203,6 +1249,8 @@ fn run(
                     }
                 } else if let (Some(row), Some((_, next_line, _))) = (karaoke_below, lyric_now) {
                     ui::draw_centered_dim(frame.buffer_mut(), plant_area, row, next_line, mode);
+                } else if let Some(g) = &game {
+                    g.draw_text(frame.buffer_mut(), plant_area, &palette, mode, game_waiting);
                 } else if let Some((current_line, next_line, progress)) = lyric_now {
                     let line = ui::LyricsLine { top: active.lyrics_on_top(), current: current_line, next: next_line, progress, pal: &palette, mode };
                     ui::draw_lyrics(frame.buffer_mut(), plant_area, &line);
@@ -1259,13 +1307,22 @@ fn run(
 
         // Ritmo de cuadros: el pedido, o menos en pausa y con ahorro de energía.
         paused_for = if session.playing() { 0.0 } else { paused_for + dt };
-        let fps = args.energy.fps(args.fps, paused_for, idle.level() > 0.5, battery.on_battery());
+        let mut fps = args.energy.fps(args.fps, paused_for, idle.level() > 0.5, battery.on_battery());
+        // Jugando hacen falta cuadros parejos: al menos 60 por segundo.
+        if game.is_some() && session.playing() {
+            fps = fps.max(60);
+        }
         fps_now = fps;
         let frame_time = Duration::from_secs_f64(1.0 / fps as f64);
         next_frame += frame_time;
         let now = Instant::now();
         if next_frame > now {
-            std::thread::sleep(next_frame - now);
+            if game.is_some() {
+                // Jugando, una tecla despierta al tiro: así el golpe se mide cuando se apretó.
+                event::poll(next_frame - now)?;
+            } else {
+                std::thread::sleep(next_frame - now);
+            }
         } else {
             next_frame = now;
         }

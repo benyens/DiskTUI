@@ -120,7 +120,8 @@ OPCIONES
   --escena <nombre>         auto (según el ánimo), jardin, sistema, oceano, ciudad,
                             fogata, tren, fondo, fuegos, cerezos, lofi, aurora, mariposas,
                             ruta, bosque, concierto, callejon, estanque, tormenta,
-                            nieve, globos, portada, synthwave o linternas
+                            nieve, globos, portada, synthwave, linternas,
+                            ventana, hiperespacio, feria o desierto
   --fps <n>                 Cuadros por segundo (por defecto 60)
   --petalos <n>             Pétalos de la flor principal, 3 a 12 (por defecto según la canción)
   --flores <n>              Cantidad de flores, 1 a 3 (por defecto 3)
@@ -310,7 +311,7 @@ fn parse_args() -> Result<Args> {
                 let name = value("--escena")?;
                 args.scene = Some(
                     SceneChoice::parse(&name)
-                        .ok_or_else(|| anyhow::anyhow!("escena desconocida: {name} (usa auto, jardin, sistema, oceano, ciudad, fogata, tren, fondo, fuegos, cerezos, lofi, aurora, mariposas, ruta, bosque, concierto, callejon, estanque, tormenta, nieve, globos, portada, synthwave o linternas)"))?,
+                        .ok_or_else(|| anyhow::anyhow!("escena desconocida: {name} (usa auto, jardin, sistema, oceano, ciudad, fogata, tren, fondo, fuegos, cerezos, lofi, aurora, mariposas, ruta, bosque, concierto, callejon, estanque, tormenta, nieve, globos, portada, synthwave, linternas, ventana, hiperespacio, feria o desierto)"))?,
                 );
             }
             "--lista" => {

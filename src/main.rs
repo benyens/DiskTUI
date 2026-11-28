@@ -14,6 +14,7 @@ mod demo;
 mod diagnose;
 mod favorites;
 mod filter;
+mod gallery;
 mod features;
 mod fireworks;
 mod garden;
@@ -142,6 +143,7 @@ TECLAS
   q / Esc    salir          espacio   pausa
   + / -      volumen        h         mostrar u ocultar el HUD
   e          cambiar de escena (automática y todas las escenas)
+  /          cartelera de escenas: todas en vivo, con búsqueda
   x          sacar de tu lista la escena que se ve (o agregarla)
   E          fijar la escena que se ve para esta canción (o soltarla)
   g          grabar un GIF de 8 segundos en ~/Pictures/DiskTUI
@@ -608,6 +610,9 @@ fn run(
     // Filtro de imagen (tecla `i`), y un reloj propio para lo poco que se mueve en él.
     let mut image_filter = args.filter;
     let filter_clock = Instant::now();
+    // Cartelera de escenas (tecla `/`) y sus lienzos de trabajo.
+    let mut gallery: Option<gallery::Gallery> = None;
+    let (mut gallery_hero, mut gallery_thumb) = (Canvas::new(1, 1), Canvas::new(1, 1));
     let mut lyric_wanted: Option<lyrics::Request> = None;
     let mut lyric_text: Option<lyrics::Lyrics> = None;
     // Al encenderlas con `l` se avisa si la canción no tiene letra.
@@ -683,6 +688,27 @@ fn run(
                 // En Windows llegan también los eventos de soltar la tecla: se ignoran, o
                 // cada tecla contaría dos veces.
                 if key.kind != KeyEventKind::Press {
+                    continue;
+                }
+                // Con la cartelera abierta, las teclas son para ella (ahí se escribe para buscar).
+                if let Some(g) = gallery.as_mut() {
+                    match g.key(key) {
+                        gallery::Action::Stay => {}
+                        gallery::Action::Close => gallery = None,
+                        gallery::Action::Choose(pick) => {
+                            gallery = None;
+                            choice = pick;
+                            chosen_for_track = false;
+                            auto_track = None;
+                            if let SceneChoice::Fixed(kind) = pick
+                                && kind != active
+                            {
+                                scene_fade = Some((active, transition::Transition::quick(transition::Style::Fade, 0.6)));
+                                active = kind;
+                            }
+                            notice = Some((format!("escena: {}", pick.name()), Instant::now()));
+                        }
+                    }
                     continue;
                 }
                 match key.code {
@@ -767,6 +793,7 @@ fn run(
                         let text = if show_card { "tarjeta de canción: encendida" } else { "tarjeta de canción: apagada" };
                         notice = Some((text.to_string(), Instant::now()));
                     }
+                    KeyCode::Char('/') => gallery = Some(gallery::Gallery::new(choice)),
                     KeyCode::Char('e') => {
                         choice = choice.next();
                         chosen_for_track = false;
@@ -1158,64 +1185,69 @@ fn run(
 
         terminal.draw(|frame| {
             let area = frame.area();
-            let plant_area = Rect { height: area.height - hud_rows.min(area.height), ..area };
-            canvas.render(frame.buffer_mut(), plant_area, mode);
-            if card_alpha > 0.0 {
-                let card = ui::Card { title: &current.title, artist: &current.artist, alpha: card_alpha, pal: &palette, mode };
-                ui::draw_card(frame.buffer_mut(), plant_area, &card);
-            }
-            if let Some(row) = clock_below {
-                let date = summary::pretty_date(&paths::today());
-                ui::draw_centered_dim(frame.buffer_mut(), plant_area, row, &date, mode);
-                if !session.playing() {
-                    ui::draw_centered_dim(frame.buffer_mut(), plant_area, row + 1, "en pausa", mode);
+            if let Some(g) = &gallery {
+                let time = filter_clock.elapsed().as_secs_f32();
+                g.draw(frame.buffer_mut(), area, &stage, active, &playlist, image_filter, time, &palette, mode, &mut gallery_hero, &mut gallery_thumb);
+            } else {
+                let plant_area = Rect { height: area.height - hud_rows.min(area.height), ..area };
+                canvas.render(frame.buffer_mut(), plant_area, mode);
+                if card_alpha > 0.0 {
+                    let card = ui::Card { title: &current.title, artist: &current.artist, alpha: card_alpha, pal: &palette, mode };
+                    ui::draw_card(frame.buffer_mut(), plant_area, &card);
                 }
-            } else if let (Some(row), Some((_, next_line, _))) = (karaoke_below, lyric_now) {
-                ui::draw_centered_dim(frame.buffer_mut(), plant_area, row, next_line, mode);
-            } else if let Some((current_line, next_line, progress)) = lyric_now {
-                let line = ui::LyricsLine { top: active.lyrics_on_top(), current: current_line, next: next_line, progress, pal: &palette, mode };
-                ui::draw_lyrics(frame.buffer_mut(), plant_area, &line);
-            }
-            if hud_rows > 0 {
-                let hud_area = Rect { y: area.bottom() - hud_rows, height: hud_rows, ..area };
-                let hud = ui::Hud {
-                    session: session.as_ref(),
-                    pal: &palette,
-                    mode,
-                    timeline: &timeline,
-                    bands: &tick.bands,
-                    scene: active,
-                    auto_scene: choice == SceneChoice::Auto,
-                    favorite: favorites.contains(&session.track().artist, &session.track().title),
-                    sleep: sleep.as_ref().map(sleep::Sleep::minutes_left),
-                    notice: notice.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(5)).map(|(t, _)| t.as_str()),
-                };
-                ui::draw(frame.buffer_mut(), hud_area, &hud);
-            }
-            if show_analysis {
-                let origin = if args.mood.is_some() {
-                    "fijo"
-                } else if wanted_mood.is_some() {
-                    "corregido"
-                } else {
-                    "auto"
-                };
-                let analysis = ui::Analysis {
-                    song: &song,
-                    mood: mood_now,
-                    origin,
-                    moment: stage.moment(),
-                    source: session.label(),
-                    warning: session.warning().map(|w| w.detail),
-                    perf: format!(
-                        "{fps_now} FPS · cambia {:.0}% · {}",
-                        changed_avg * 100.0,
-                        if battery.on_battery() { "con batería" } else { "enchufado" }
-                    ),
-                    pal: &palette,
-                    mode,
-                };
-                ui::draw_analysis(frame.buffer_mut(), plant_area, &analysis);
+                if let Some(row) = clock_below {
+                    let date = summary::pretty_date(&paths::today());
+                    ui::draw_centered_dim(frame.buffer_mut(), plant_area, row, &date, mode);
+                    if !session.playing() {
+                        ui::draw_centered_dim(frame.buffer_mut(), plant_area, row + 1, "en pausa", mode);
+                    }
+                } else if let (Some(row), Some((_, next_line, _))) = (karaoke_below, lyric_now) {
+                    ui::draw_centered_dim(frame.buffer_mut(), plant_area, row, next_line, mode);
+                } else if let Some((current_line, next_line, progress)) = lyric_now {
+                    let line = ui::LyricsLine { top: active.lyrics_on_top(), current: current_line, next: next_line, progress, pal: &palette, mode };
+                    ui::draw_lyrics(frame.buffer_mut(), plant_area, &line);
+                }
+                if hud_rows > 0 {
+                    let hud_area = Rect { y: area.bottom() - hud_rows, height: hud_rows, ..area };
+                    let hud = ui::Hud {
+                        session: session.as_ref(),
+                        pal: &palette,
+                        mode,
+                        timeline: &timeline,
+                        bands: &tick.bands,
+                        scene: active,
+                        auto_scene: choice == SceneChoice::Auto,
+                        favorite: favorites.contains(&session.track().artist, &session.track().title),
+                        sleep: sleep.as_ref().map(sleep::Sleep::minutes_left),
+                        notice: notice.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(5)).map(|(t, _)| t.as_str()),
+                    };
+                    ui::draw(frame.buffer_mut(), hud_area, &hud);
+                }
+                if show_analysis {
+                    let origin = if args.mood.is_some() {
+                        "fijo"
+                    } else if wanted_mood.is_some() {
+                        "corregido"
+                    } else {
+                        "auto"
+                    };
+                    let analysis = ui::Analysis {
+                        song: &song,
+                        mood: mood_now,
+                        origin,
+                        moment: stage.moment(),
+                        source: session.label(),
+                        warning: session.warning().map(|w| w.detail),
+                        perf: format!(
+                            "{fps_now} FPS · cambia {:.0}% · {}",
+                            changed_avg * 100.0,
+                            if battery.on_battery() { "con batería" } else { "enchufado" }
+                        ),
+                        pal: &palette,
+                        mode,
+                    };
+                    ui::draw_analysis(frame.buffer_mut(), plant_area, &analysis);
+                }
             }
             // Los cambios de color que no se notan no viajan a la terminal.
             // `DISKTUI_SIN_STEADY=1` lo apaga, para comparar.

@@ -394,6 +394,9 @@ pub fn run(
     const PREVIEW_LEN: f32 = 75.0;
     // Editor de la lista de escenas: `Some(i)` con la casilla `i` elegida.
     let mut list_cursor: Option<usize> = None;
+    // Cartelera de escenas (Enter en la fila Escena) y sus lienzos de trabajo.
+    let mut gallery: Option<crate::gallery::Gallery> = None;
+    let (mut gallery_hero, mut gallery_thumb) = (Canvas::new(1, 1), Canvas::new(1, 1));
     // Vueltas de la vista previa: en automática, cada vuelta es una "canción".
     let mut turns = 0u32;
     let mut preview_scene: Option<SceneKind> = None;
@@ -410,6 +413,18 @@ pub fn run(
                     settings.source = Source::File;
                     settings.file = clean_path(&text);
                     error = None;
+                }
+                Event::Key(key) if key.kind == KeyEventKind::Press && gallery.is_some() => {
+                    let action = gallery.as_mut().map(|g| g.key(key)).unwrap_or(crate::gallery::Action::Close);
+                    match action {
+                        crate::gallery::Action::Stay => {}
+                        crate::gallery::Action::Close => gallery = None,
+                        crate::gallery::Action::Choose(pick) => {
+                            gallery = None;
+                            settings.scene = pick;
+                            preview_scene = None;
+                        }
+                    }
                 }
                 Event::Key(key) if key.kind == KeyEventKind::Press && list_cursor.is_some() => {
                     let n = SceneKind::ALL.len();
@@ -441,6 +456,7 @@ pub fn run(
                         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                             return Ok(MenuResult::Quit);
                         }
+                        KeyCode::Enter if row == Row::Scene => gallery = Some(crate::gallery::Gallery::new(settings.scene)),
                         KeyCode::Enter if row == Row::Playlist => {
                             let first = settings.playlist.scenes()[0];
                             list_cursor = SceneKind::ALL.iter().position(|k| *k == first);
@@ -508,6 +524,11 @@ pub fn run(
 
         terminal.draw(|f| {
             let area = f.area();
+            if let Some(g) = &gallery {
+                let (hero, thumb) = (&mut gallery_hero, &mut gallery_thumb);
+                g.draw(f.buffer_mut(), area, &stage, shown, &settings.playlist, settings.filter, clock, &palette, mode, hero, thumb);
+                return;
+            }
             canvas.render(f.buffer_mut(), area, mode);
             if let Some(cur) = list_cursor {
                 draw_list_editor(f.buffer_mut(), area, settings, cur, &palette, mode);
@@ -741,6 +762,8 @@ fn draw_panel(
     }
     let first = if visible.get(selected) == Some(&Row::Playlist) {
         "Enter editar la lista   ↑↓ elegir   ←→ orden   Esc salir"
+    } else if visible.get(selected) == Some(&Row::Scene) {
+        "Enter ver la cartelera   ↑↓ elegir   ←→ cambiar   Esc salir"
     } else {
         "Enter empezar   ↑↓ elegir   ←→ cambiar   Esc salir"
     };

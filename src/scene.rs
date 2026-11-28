@@ -145,6 +145,69 @@ impl SceneKind {
         }
     }
 
+    /// Un emoji para la cartelera de escenas.
+    pub fn icon(self) -> &'static str {
+        match self {
+            SceneKind::Garden => "🌱",
+            SceneKind::Cosmos => "🪐",
+            SceneKind::Ocean => "⛵",
+            SceneKind::City => "🌆",
+            SceneKind::Campfire => "🔥",
+            SceneKind::Train => "🚆",
+            SceneKind::Reef => "🪼",
+            SceneKind::Fireworks => "🎆",
+            SceneKind::Sakura => "🌸",
+            SceneKind::Lofi => "🐈",
+            SceneKind::Aurora => "🌌",
+            SceneKind::Meadow => "🦋",
+            SceneKind::Coast => "🚗",
+            SceneKind::Forest => "🌳",
+            SceneKind::Concert => "🎤",
+            SceneKind::Alley => "🏮",
+            SceneKind::Pond => "🐟",
+            SceneKind::Storm => "⛈",
+            SceneKind::Village => "🏘",
+            SceneKind::Balloons => "🎈",
+            SceneKind::Album => "💿",
+            SceneKind::Synth => "🌇",
+            SceneKind::Lanterns => "🏮",
+        }
+    }
+
+    /// Una línea que cuenta de qué se trata, para la cartelera de escenas.
+    pub fn blurb(self) -> &'static str {
+        match self {
+            SceneKind::Garden => "Un brote sale de la tierra y florece con la canción",
+            SceneKind::Cosmos => "Estrellas, un sol y planetas al azar que giran al compás",
+            SceneKind::Ocean => "Un velero cruza el mar hasta el faro",
+            SceneKind::City => "Edificios que suben y ventanas que siguen la música",
+            SceneKind::Campfire => "Una fogata que arde al ritmo y queda en brasas al final",
+            SceneKind::Train => "De noche en el tren: un poste cruza la ventana en cada pulso",
+            SceneKind::Reef => "Medusas en el fondo del mar que laten con el bombo",
+            SceneKind::Fireworks => "Un festival de verano junto al lago, con fuegos en cada golpe",
+            SceneKind::Sakura => "Un cerezo florece y suelta pétalos con cada golpe",
+            SceneKind::Lofi => "Lluvia en la ventana, un gato al compás y un tocadiscos con la carátula",
+            SceneKind::Aurora => "Cortinas de luz sobre un lago helado",
+            SceneKind::Meadow => "Una migración de mariposas que cruza la pradera hacia arriba",
+            SceneKind::Coast => "Un auto maneja junto al mar; el tempo pone la velocidad",
+            SceneKind::Forest => "Un bosque que brota, crece y florece durante la canción",
+            SceneKind::Concert => "Pantalla LED, luces que barren al ritmo y un público que salta",
+            SceneKind::Alley => "Neón, faroles y lluvia en un callejón japonés",
+            SceneKind::Pond => "Kois que nadan entre nenúfares y flores de loto",
+            SceneKind::Storm => "Un barco entre olas que crecen con los graves, y relámpagos",
+            SceneKind::Village => "Un pueblo nevado que enciende sus ventanas; en el clímax, la campana",
+            SceneKind::Balloons => "Globos aerostáticos que suben sobre un valle de cultivos",
+            SceneKind::Album => "La carátula de lo que suena, en pixel art, que se enfoca con el coro",
+            SceneKind::Synth => "Sol retro y una cuadrícula de neón que corre al ritmo",
+            SceneKind::Lanterns => "Linternas de papel que suben desde un lago y llenan el cielo",
+        }
+    }
+
+    /// Los ánimos con los que sale en automática.
+    pub fn moods(self) -> Vec<Mood> {
+        Mood::ALL.into_iter().filter(|m| SceneKind::for_mood_all(*m).contains(&self)).collect()
+    }
+
     /// Nombre para la configuración y la línea de comandos.
     pub fn key(self) -> &'static str {
         match self {

@@ -13,6 +13,7 @@ mod cosmos;
 mod demo;
 mod diagnose;
 mod favorites;
+mod filter;
 mod features;
 mod fireworks;
 mod garden;
@@ -128,6 +129,7 @@ OPCIONES
   --ahorro                  Gasta menos batería: 30 FPS como máximo
   --dormir <minutos>        Temporizador: baja el volumen al final y pausa
   --reloj                   Muestra la hora en grande sobre la escena (tecla o)
+  --filtro <nombre>         Filtro de imagen: ninguno, crt, pelicula, sueno, noir o retro
   --hora <HH:MM>            Fija la hora del cielo (para probar cómo se ve)
   --transicion <nombre>     Entre canciones: auto (una distinta cada vez), fundido,
                             mariposas, petalos, iris, ola o destellos
@@ -159,6 +161,7 @@ TECLAS
   r          repetir en Spotify o Apple Music
   z          temporizador para dormir: 15, 30, 45, 60, 90 minutos o apagado
   o          reloj grande (aparece solo tras un rato en pausa)
+  i          filtro de imagen: CRT, película, sueño, noir, retro o ninguno
   m          volver al menú
 ";
 
@@ -203,6 +206,8 @@ struct Args {
     sleep: Option<u32>,
     /// `--reloj`: la hora en grande sobre la escena.
     big_clock: bool,
+    /// `--filtro`: filtro de imagen.
+    filter: Option<filter::Filter>,
     /// Modo mini, para un panel chico: HUD de una línea, una flor, 30 FPS.
     mini: bool,
     device: Option<String>,
@@ -237,6 +242,7 @@ fn parse_args() -> Result<Args> {
         saver: false,
         sleep: None,
         big_clock: false,
+        filter: None,
         mini: false,
         device: None,
         global: false,
@@ -271,6 +277,10 @@ fn parse_args() -> Result<Args> {
             "--letras" => args.lyrics = true,
             "--ahorro" => args.saver = true,
             "--reloj" => args.big_clock = true,
+            "--filtro" => {
+                let name = value("--filtro")?;
+                args.filter = Some(filter::Filter::parse(&name).ok_or_else(|| anyhow::anyhow!("filtro desconocido: {name} (usa ninguno, crt, pelicula, sueno, noir o retro)"))?);
+            }
             "--dormir" => args.sleep = Some(value("--dormir")?.parse::<u32>()?.clamp(1, 600)),
             "--hora" => {
                 let text = value("--hora")?;
@@ -368,6 +378,7 @@ struct RunOptions {
     energy: power::Energy,
     sleep: Option<u32>,
     big_clock: bool,
+    filter: filter::Filter,
     mini: bool,
     /// Al terminar la canción se vuelve al menú en vez de salir.
     from_menu: bool,
@@ -408,6 +419,9 @@ fn start() -> Result<()> {
     }
     if let Some(order) = args.order {
         settings.playlist.order = order;
+    }
+    if let Some(f) = args.filter {
+        settings.filter = f;
     }
     settings.playlist.on_climax |= args.on_climax;
     if let Some(transition) = args.transition {
@@ -547,6 +561,7 @@ fn launch(
             energy: settings.energy,
             sleep: args.sleep,
             big_clock: args.big_clock,
+            filter: settings.filter,
             mini: args.mini,
             from_menu,
         };
@@ -590,6 +605,9 @@ fn run(
     let mut karaoke = false;
     // Reloj grande: pedido con `o` (o `--reloj`); además aparece solo tras un rato en pausa.
     let mut big_clock = args.big_clock;
+    // Filtro de imagen (tecla `i`), y un reloj propio para lo poco que se mueve en él.
+    let mut image_filter = args.filter;
+    let filter_clock = Instant::now();
     let mut lyric_wanted: Option<lyrics::Request> = None;
     let mut lyric_text: Option<lyrics::Lyrics> = None;
     // Al encenderlas con `l` se avisa si la canción no tiene letra.
@@ -689,6 +707,13 @@ fn run(
                     KeyCode::Char('-') | KeyCode::Char('_') => session.change_volume(-1),
                     KeyCode::Char('h') => show_hud = !show_hud,
                     KeyCode::Char('c') => show_cover = !show_cover,
+                    KeyCode::Char('i') => {
+                        image_filter = image_filter.step(1);
+                        let mut saved = Settings::load();
+                        saved.filter = image_filter;
+                        saved.save();
+                        notice = Some((format!("filtro: {}", image_filter.name()), Instant::now()));
+                    }
                     KeyCode::Char('o') => {
                         big_clock = !big_clock;
                         let text = if big_clock { "reloj: encendido" } else { "reloj: apagado" };
@@ -1066,6 +1091,8 @@ fn run(
         if show_cover && let Some(cover) = &cover {
             cover.draw(&mut canvas, render::SOIL_ROWS * 2 + 8, palette.accent);
         }
+        // El filtro va antes de grabar (los GIF salen como se ve) y antes de los textos.
+        image_filter.apply(&mut canvas, filter_clock.elapsed().as_secs_f32());
         // La letra que suena ahora (un poco adelantada: se lee antes de cantarse).
         let lyric_now = lyric_text.as_ref().filter(|_| show_lyrics && !args.mini).map(|l| {
             let t = session.position().as_secs_f32() + 0.25;
@@ -1082,6 +1109,7 @@ fn run(
             portrait.resize(postcard::VERTICAL.0, postcard::VERTICAL.1);
             stage.draw(active, &mut portrait, &palette);
             drop_moment.apply(&mut portrait, palette.accent.mix(color::Rgb::WHITE, 0.6));
+            image_filter.apply(&mut portrait, filter_clock.elapsed().as_secs_f32());
         }
         let shot = if vertical { &portrait } else { &canvas };
         // Con letras encendidas, el GIF lleva la línea que suena como subtítulo.
@@ -1281,6 +1309,9 @@ fn dump_frame(secs: f32, w: u16, h: u16, args: &Args) -> String {
         t += dt;
     }
     stage.draw(kind, &mut canvas, &palette);
+    if let Some(f) = args.filter {
+        f.apply(&mut canvas, 0.0);
+    }
     let area = Rect::new(0, 0, w, h);
     let mut buf = Buffer::empty(area);
     // Con `--reloj`, la hora en grande, como en el reproductor.

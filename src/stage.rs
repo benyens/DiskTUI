@@ -429,4 +429,54 @@ mod bench_terminal {
         }
         eprintln!("promedio {} bytes/cuadro", total_all / SceneKind::ALL.len());
     }
+
+    /// Lo que cuesta cada filtro de imagen en la terminal, con el filtro de estabilidad.
+    /// `cargo test --release bench_filters -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_filters() {
+        let (w, h) = (200u16, 55u16);
+        let pal = Palette::default();
+        for filter in crate::filter::Filter::ALL {
+            let mut total = 0usize;
+            let scenes = [SceneKind::Garden, SceneKind::Coast, SceneKind::Synth, SceneKind::Lanterns];
+            for kind in scenes {
+                let mut steady = crate::steady::Steady::default();
+                let mut stage = Stage::new(3, Garden::new(3, 3, None));
+                let count = Rc::new(Cell::new(0));
+                let backend = CrosstermBackend::new(Count(count.clone()));
+                let mut term = Terminal::with_options(backend, TerminalOptions { viewport: Viewport::Fixed(Rect::new(0, 0, w, h)) }).unwrap();
+                let mut canvas = Canvas::new(w as usize, h as usize);
+                let mut bands = Bands { level: 0.6, bass: 0.5, mid: 0.5, treble: 0.4, intensity: 0.6, ..Bands::default() };
+                let (mut bytes, n) = (0usize, 120);
+                for i in 0..n + 60 {
+                    bands.beat = i % 30 == 0;
+                    bands.kick = i % 30 == 0;
+                    let frame = Frame { dt: 1.0 / 60.0, bands: &bands, progress: Some(0.5), song_len: 120.0, playing: true };
+                    stage.update(&frame, w as usize, h as usize);
+                    stage.draw(kind, &mut canvas, &pal);
+                    filter.apply(&mut canvas, i as f32 / 60.0);
+                    let before = count.get();
+                    term.draw(|f| {
+                        let area = f.area();
+                        canvas.render(f.buffer_mut(), area, crate::color::ColorMode::True);
+                        steady.apply(f.buffer_mut(), area);
+                    })
+                    .unwrap();
+                    if i >= 60 {
+                        bytes += count.get() - before;
+                    }
+                }
+                total += bytes / n;
+            }
+            let start = std::time::Instant::now();
+            let mut canvas = Canvas::new(w as usize, h as usize);
+            let mut stage = Stage::new(3, Garden::new(3, 3, None));
+            stage.draw(SceneKind::Coast, &mut canvas, &pal);
+            for i in 0..60 {
+                filter.apply(&mut canvas, i as f32 / 60.0);
+            }
+            eprintln!("{:<20} {:7} bytes/cuadro  {:.2} ms", filter.name(), total / scenes.len(), start.elapsed().as_secs_f64() * 1000.0 / 60.0);
+        }
+    }
 }

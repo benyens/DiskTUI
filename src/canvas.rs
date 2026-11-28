@@ -78,6 +78,37 @@ impl Canvas {
         }
     }
 
+    /// Los píxeles, fila por fila (`w` por fila, `h * 2` filas). Para filtros que miran a
+    /// los vecinos (desenfoques, distorsiones).
+    pub fn pixels(&self) -> &[Rgb] {
+        &self.px
+    }
+
+    pub fn pixels_mut(&mut self) -> &mut [Rgb] {
+        &mut self.px
+    }
+
+    /// Pasa cada color del lienzo por `f(x, y, color)`: los píxeles con su posición, y los
+    /// puntos Braille y las letras con la del píxel de arriba de su celda.
+    pub fn map_colors(&mut self, f: impl Fn(usize, usize, Rgb) -> Rgb) {
+        let w = self.w;
+        for (i, p) in self.px.iter_mut().enumerate() {
+            *p = f(i % w.max(1), i / w.max(1), *p);
+        }
+        for (i, d) in self.dot_color.iter_mut().enumerate() {
+            let n = d.3;
+            if n > 0.0 {
+                let c = f(i % w.max(1), (i / w.max(1)) * 2, Rgb(d.0 / n, d.1 / n, d.2 / n));
+                *d = (c.0 * n, c.1 * n, c.2 * n, n);
+            }
+        }
+        for (i, g) in self.glyphs.iter_mut().enumerate() {
+            if let Some((_, c)) = g {
+                *c = f(i % w.max(1), (i / w.max(1)) * 2, *c);
+            }
+        }
+    }
+
     /// Oscurece todo el lienzo: `k` = 1 lo deja igual, 0 lo deja en negro. Para fundidos.
     pub fn dim(&mut self, k: f32) {
         let k = k.clamp(0.0, 1.0);

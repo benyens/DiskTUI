@@ -16,6 +16,10 @@ use crate::ocean::Ocean;
 use crate::palette::Palette;
 use crate::reef::Reef;
 use crate::coast::Coast;
+use crate::desert::Desert;
+use crate::fair::Fair;
+use crate::warp::Warp;
+use crate::window::Window;
 use crate::lanterns::Lanterns;
 use crate::synth::Synth;
 use crate::album::Album;
@@ -45,6 +49,10 @@ pub struct Stage {
     meadow: Meadow,
     coast: Coast,
     forest: Forest,
+    desert: Desert,
+    fair: Fair,
+    warp: Warp,
+    window: Window,
     lanterns: Lanterns,
     synth: Synth,
     album: Album,
@@ -74,6 +82,10 @@ impl Stage {
             meadow: Meadow::new(seed),
             coast: Coast::new(seed),
             forest: Forest::new(seed),
+            desert: Desert::new(seed),
+            fair: Fair::new(seed),
+            warp: Warp::new(seed),
+            window: Window::new(seed),
             lanterns: Lanterns::new(seed),
             synth: Synth::new(seed),
             album: Album::new(seed),
@@ -121,7 +133,7 @@ impl Stage {
     }
 
     /// El cielo compartido de cada escena que lo tiene.
-    fn sceneries(&mut self) -> [&mut Scenery; 22] {
+    fn sceneries(&mut self) -> [&mut Scenery; 26] {
         [
             &mut self.garden.scenery,
             &mut self.ocean.scenery,
@@ -145,10 +157,14 @@ impl Stage {
             &mut self.album.scenery,
             &mut self.synth.scenery,
             &mut self.lanterns.scenery,
+            &mut self.window.scenery,
+            &mut self.warp.scenery,
+            &mut self.fair.scenery,
+            &mut self.desert.scenery,
         ]
     }
 
-    fn all(&mut self) -> [&mut dyn Scene; 23] {
+    fn all(&mut self) -> [&mut dyn Scene; 27] {
         [
             &mut self.garden,
             &mut self.cosmos,
@@ -173,6 +189,10 @@ impl Stage {
             &mut self.album,
             &mut self.synth,
             &mut self.lanterns,
+            &mut self.window,
+            &mut self.warp,
+            &mut self.fair,
+            &mut self.desert,
         ]
     }
 
@@ -208,6 +228,10 @@ impl Stage {
             SceneKind::Meadow => &mut self.meadow,
             SceneKind::Coast => &mut self.coast,
             SceneKind::Forest => &mut self.forest,
+            SceneKind::Desert => &mut self.desert,
+            SceneKind::Fair => &mut self.fair,
+            SceneKind::Warp => &mut self.warp,
+            SceneKind::Window => &mut self.window,
             SceneKind::Lanterns => &mut self.lanterns,
             SceneKind::Synth => &mut self.synth,
             SceneKind::Album => &mut self.album,
@@ -237,6 +261,10 @@ impl Stage {
             SceneKind::Meadow => self.meadow.draw(canvas, pal),
             SceneKind::Coast => self.coast.draw(canvas, pal),
             SceneKind::Forest => self.forest.draw(canvas, pal),
+            SceneKind::Desert => self.desert.draw(canvas, pal),
+            SceneKind::Fair => self.fair.draw(canvas, pal),
+            SceneKind::Warp => self.warp.draw(canvas, pal),
+            SceneKind::Window => self.window.draw(canvas, pal),
             SceneKind::Lanterns => self.lanterns.draw(canvas, pal),
             SceneKind::Synth => self.synth.draw(canvas, pal),
             SceneKind::Album => self.album.draw(canvas, pal),

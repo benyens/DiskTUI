@@ -16,6 +16,7 @@ use crate::ocean::Ocean;
 use crate::palette::Palette;
 use crate::reef::Reef;
 use crate::coast::Coast;
+use crate::spectrum::Spectrum;
 use crate::desert::Desert;
 use crate::fair::Fair;
 use crate::warp::Warp;
@@ -49,6 +50,7 @@ pub struct Stage {
     meadow: Meadow,
     coast: Coast,
     forest: Forest,
+    spectrum: Spectrum,
     desert: Desert,
     fair: Fair,
     warp: Warp,
@@ -82,6 +84,7 @@ impl Stage {
             meadow: Meadow::new(seed),
             coast: Coast::new(seed),
             forest: Forest::new(seed),
+            spectrum: Spectrum::new(seed),
             desert: Desert::new(seed),
             fair: Fair::new(seed),
             warp: Warp::new(seed),
@@ -133,7 +136,7 @@ impl Stage {
     }
 
     /// El cielo compartido de cada escena que lo tiene.
-    fn sceneries(&mut self) -> [&mut Scenery; 26] {
+    fn sceneries(&mut self) -> [&mut Scenery; 27] {
         [
             &mut self.garden.scenery,
             &mut self.ocean.scenery,
@@ -161,10 +164,11 @@ impl Stage {
             &mut self.warp.scenery,
             &mut self.fair.scenery,
             &mut self.desert.scenery,
+            &mut self.spectrum.scenery,
         ]
     }
 
-    fn all(&mut self) -> [&mut dyn Scene; 27] {
+    fn all(&mut self) -> [&mut dyn Scene; 28] {
         [
             &mut self.garden,
             &mut self.cosmos,
@@ -193,6 +197,7 @@ impl Stage {
             &mut self.warp,
             &mut self.fair,
             &mut self.desert,
+            &mut self.spectrum,
         ]
     }
 
@@ -228,6 +233,7 @@ impl Stage {
             SceneKind::Meadow => &mut self.meadow,
             SceneKind::Coast => &mut self.coast,
             SceneKind::Forest => &mut self.forest,
+            SceneKind::Spectrum => &mut self.spectrum,
             SceneKind::Desert => &mut self.desert,
             SceneKind::Fair => &mut self.fair,
             SceneKind::Warp => &mut self.warp,
@@ -261,6 +267,7 @@ impl Stage {
             SceneKind::Meadow => self.meadow.draw(canvas, pal),
             SceneKind::Coast => self.coast.draw(canvas, pal),
             SceneKind::Forest => self.forest.draw(canvas, pal),
+            SceneKind::Spectrum => self.spectrum.draw(canvas, pal),
             SceneKind::Desert => self.desert.draw(canvas, pal),
             SceneKind::Fair => self.fair.draw(canvas, pal),
             SceneKind::Warp => self.warp.draw(canvas, pal),
@@ -433,6 +440,9 @@ mod bench_terminal {
             for i in 0..n + 60 {
                 bands.beat = i % 30 == 0;
                 bands.kick = i % 30 == 0;
+                // Espectro y onda que se mueven como en el demo (para el espectro).
+                let demo = crate::demo::bands_at(30.0 + i as f32 / 60.0, 75.0, 1.0 / 60.0);
+                (bands.spectrum, bands.wave) = (demo.spectrum, demo.wave);
                 let frame = Frame { dt: 1.0 / 60.0, bands: &bands, progress: Some(0.5), song_len: 120.0, playing: true };
                 stage.update(&frame, w as usize, h as usize);
                 stage.draw(kind, &mut canvas, &pal);

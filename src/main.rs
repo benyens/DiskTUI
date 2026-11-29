@@ -23,6 +23,7 @@ mod idle;
 mod karaoke;
 mod lyrics;
 mod coast;
+mod spectrum;
 mod desert;
 mod fair;
 mod warp;

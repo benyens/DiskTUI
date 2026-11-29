@@ -3,7 +3,7 @@
 use std::f32::consts::TAU;
 use std::time::Duration;
 
-use crate::analysis::Bands;
+use crate::analysis::{Bands, SPECTRUM_BANDS, WAVE_POINTS};
 use crate::features::Song;
 use crate::mood::Mood;
 use crate::session::{Session, Tick, TrackInfo};
@@ -48,7 +48,44 @@ pub fn bands_at(t: f32, len: f32, dt: f32) -> Bands {
         beat_phase: phase,
         pan: 0.5 * (t * 0.4).sin(),
         song: Song::default(),
+        spectrum: spectrum_at(t, energy, kick_env, hat_env),
+        wave: wave_at(t, energy, kick_env),
     }
+}
+
+/// Espectro inventado: un bulto de graves con el bombo, tres voces que se mueven por los
+/// medios, platillos arriba y un poco de ruido que titila.
+fn spectrum_at(t: f32, energy: f32, kick: f32, hat: f32) -> [f32; SPECTRUM_BANDS] {
+    let mut out = [0.0f32; SPECTRUM_BANDS];
+    let frame = (t * 24.0).floor();
+    for (i, v) in out.iter_mut().enumerate() {
+        let u = i as f32 / (SPECTRUM_BANDS - 1) as f32;
+        let bump = |center: f32, width: f32| (-((u - center) / width).powi(2)).exp();
+        let bass = (0.35 + 0.65 * kick) * bump(0.10, 0.11);
+        let voices: f32 = (0..3)
+            .map(|k| {
+                let center = 0.38 + 0.12 * (t * (0.5 + 0.23 * k as f32) + k as f32 * 2.1).sin();
+                (0.55 + 0.25 * (t * 1.7 + k as f32).sin()) * bump(center, 0.05)
+            })
+            .sum();
+        let air = (0.25 + 0.75 * hat) * bump(0.85, 0.12);
+        let noise = ((i as f32 * 12.9898 + frame * 78.233).sin() * 43758.547).fract().abs();
+        let floor = 0.12 + 0.18 * noise;
+        *v = (energy * (bass + 0.8 * voices + 0.7 * air + floor * (1.0 - 0.4 * u))).clamp(0.0, 1.0);
+    }
+    out
+}
+
+/// Forma de onda inventada: el bajo (dos ciclos en pantalla) más una voz más aguda.
+fn wave_at(t: f32, energy: f32, kick: f32) -> [f32; WAVE_POINTS] {
+    let mut out = [0.0f32; WAVE_POINTS];
+    let bass = 0.45 + 0.55 * kick;
+    for (j, w) in out.iter_mut().enumerate() {
+        let x = j as f32 / WAVE_POINTS as f32;
+        let v = bass * (TAU * 2.0 * x).sin() + 0.35 * energy * (TAU * 7.0 * x + t * 3.0).sin() + 0.12 * (TAU * 15.0 * x - t * 5.0).sin();
+        *w = (v / 1.2).clamp(-1.0, 1.0);
+    }
+    out
 }
 
 /// Perfil de canción inventado para el demo, con el ánimo pedido.

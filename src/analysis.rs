@@ -25,6 +25,24 @@ const BASS: (f32, f32) = (20.0, 250.0);
 const MID: (f32, f32) = (250.0, 4000.0);
 const TREBLE: (f32, f32) = (4000.0, 20000.0);
 
+/// Bandas del espectro clásico (escala logarítmica).
+pub const SPECTRUM_BANDS: usize = 32;
+/// Puntos de la forma de onda del osciloscopio.
+pub const WAVE_POINTS: usize = 32;
+/// El espectro va de 45 Hz a 16 kHz.
+const SPECTRUM_LOW: f32 = 45.0;
+const SPECTRUM_HIGH: f32 = 16000.0;
+/// La música pierde energía hacia los agudos: se compensa con +3.5 dB por octava (desde 1 kHz).
+const SPECTRUM_TILT: f32 = 3.5;
+/// Rango visible bajo el techo automático, en dB.
+const SPECTRUM_RANGE: f32 = 48.0;
+/// El techo no baja de aquí: así el silencio se ve vacío y no se amplifica el ruido.
+const SPECTRUM_QUIET: f32 = -46.0;
+/// Muestras que cubre el osciloscopio (unos 23 ms a 44.1 kHz).
+const WAVE_SPAN: usize = 1024;
+/// Dónde buscar el cruce por cero que dispara el osciloscopio.
+const WAVE_SEARCH: usize = 768;
+
 /// Energía por banda, normalizada a 0..1, más golpes detectados.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Bands {
@@ -55,6 +73,11 @@ pub struct Bands {
     pub pan: f32,
     /// Tempo, tonalidad y ánimo estimados hasta ahora.
     pub song: Song,
+    /// Espectro de 45 Hz a 16 kHz en bandas logarítmicas, 0..1 con control de ganancia: para
+    /// las escenas que muestran el sonido tal cual (barras, anillos).
+    pub spectrum: [f32; SPECTRUM_BANDS],
+    /// Forma de onda reciente, −1..1, disparada en un cruce por cero para que no tiemble.
+    pub wave: [f32; WAVE_POINTS],
 }
 
 /// Lo que comparten la fuente de audio y el hilo de análisis, además de las muestras.
@@ -253,6 +276,12 @@ pub struct Analyzer {
     dynamics: Dynamics,
     listener: Listener,
     pan: f32,
+    /// Espectro suavizado (sube al instante, cae con gravedad).
+    spectrum_bars: [f32; SPECTRUM_BANDS],
+    /// Techo automático del espectro, en dB.
+    spectrum_ceiling: f32,
+    /// Amplitud de referencia del osciloscopio.
+    wave_peak: f32,
 }
 
 impl Analyzer {
@@ -281,6 +310,9 @@ impl Analyzer {
             dynamics: Dynamics::default(),
             listener: Listener::new(sample_rate),
             pan: 0.0,
+            spectrum_bars: [0.0; SPECTRUM_BANDS],
+            spectrum_ceiling: SPECTRUM_QUIET,
+            wave_peak: 0.05,
         }
     }
 
@@ -351,6 +383,8 @@ impl Analyzer {
         let (treble, hat) = self.treble.step(raw_treble, dt);
         let (level, _) = self.level.step(rms, dt);
         let (intensity, climax) = self.dynamics.step(rms, dt);
+        let spectrum = self.spectrum_bars(dt, hz_per_bin, nyquist, norm);
+        let wave = self.wave(dt);
         Bands {
             bass,
             mid,
@@ -365,7 +399,84 @@ impl Analyzer {
             beat_phase: self.listener.beat_phase(),
             pan: self.pan,
             song: self.listener.song(),
+            spectrum,
+            wave,
         }
+    }
+
+    /// Espectro en bandas logarítmicas, en dB, normalizado bajo un techo que sigue a la música.
+    fn spectrum_bars(&mut self, dt: f32, hz_per_bin: f32, nyquist: f32, norm: f32) -> [f32; SPECTRUM_BANDS] {
+        let bins = self.spectrum.len();
+        let mut db = [0.0f32; SPECTRUM_BANDS];
+        let mut loudest = f32::MIN;
+        for (i, slot) in db.iter_mut().enumerate() {
+            let edge = |k: usize| SPECTRUM_LOW * (SPECTRUM_HIGH / SPECTRUM_LOW).powf(k as f32 / SPECTRUM_BANDS as f32);
+            let (lo, hi) = (edge(i), edge(i + 1));
+            let (a, b) = (lo / hz_per_bin, hi.min(nyquist) / hz_per_bin);
+            let power = if a >= (bins - 2) as f32 || b <= a {
+                0.0
+            } else if b - a < 1.0 {
+                // Más angosta que un bin (los graves): se interpola en el centro.
+                let c = (a + b) / 2.0;
+                let k = c.floor() as usize;
+                let f = c - k as f32;
+                let m = self.spectrum[k].norm() * (1.0 - f) + self.spectrum[k + 1].norm() * f;
+                m * m
+            } else {
+                let (a, b) = (a.ceil() as usize, (b.ceil() as usize).clamp(a.ceil() as usize + 1, bins));
+                self.spectrum[a..b].iter().map(|c| c.norm_sqr()).sum::<f32>() / (b - a) as f32
+            };
+            let center = (lo * hi).sqrt();
+            *slot = 10.0 * (power * norm * norm + 1e-12).log10() + SPECTRUM_TILT * (center / 1000.0).log2();
+            loudest = loudest.max(*slot);
+        }
+        // Techo: sube al instante y baja 4 dB por segundo, así las partes suaves también llenan.
+        self.spectrum_ceiling = if loudest > self.spectrum_ceiling { loudest } else { (self.spectrum_ceiling - 4.0 * dt).max(loudest) };
+        self.spectrum_ceiling = self.spectrum_ceiling.max(SPECTRUM_QUIET);
+        let floor = self.spectrum_ceiling - SPECTRUM_RANGE;
+        for (bar, db) in self.spectrum_bars.iter_mut().zip(db) {
+            let v = ((db - floor) / SPECTRUM_RANGE).clamp(0.0, 1.0).powf(1.4);
+            // Sube al instante, cae con gravedad.
+            *bar = v.max(*bar - 2.4 * dt);
+        }
+        self.spectrum_bars
+    }
+
+    /// Forma de onda para el osciloscopio: arranca en un cruce por cero de subida de la señal
+    /// suavizada (como el disparo de un osciloscopio de verdad), así la línea no tiembla.
+    fn wave(&mut self, dt: f32) -> [f32; WAVE_POINTS] {
+        let at = |i: usize| self.ring[(self.ring_pos + i) % FFT_SIZE];
+        const SMOOTH: usize = 64;
+        let end = FFT_SIZE - WAVE_SPAN;
+        let begin = end.saturating_sub(WAVE_SEARCH).max(SMOOTH);
+        // Media móvil de SMOOTH muestras, de atrás hacia adelante.
+        let mut sum: f32 = (0..SMOOTH).map(|k| at(end - k)).sum();
+        let step = WAVE_SPAN / WAVE_POINTS;
+        let mut start = end;
+        for i in (begin..end).rev() {
+            let next = sum;
+            sum += at(i - (SMOOTH - 1)) - at(i + 1);
+            if sum < 0.0 && next >= 0.0 {
+                // La media móvil llega media ventana tarde, y cada punto es el promedio de
+                // `step` muestras: se corrige para que el primer punto caiga en el cruce.
+                start = i + 1 - (SMOOTH / 2 + step / 2);
+                break;
+            }
+        }
+        let mut wave = [0.0f32; WAVE_POINTS];
+        let mut peak = 0.0f32;
+        for (j, w) in wave.iter_mut().enumerate() {
+            let from = start + j * step;
+            *w = (from..from + step).map(at).sum::<f32>() / step as f32;
+            peak = peak.max(w.abs());
+        }
+        // Ganancia automática: la línea llena la pantalla sin importar el volumen.
+        self.wave_peak = if peak > self.wave_peak { peak } else { self.wave_peak + (peak - self.wave_peak) * (1.0 - (-dt / 1.5).exp()) };
+        self.wave_peak = self.wave_peak.max(0.04);
+        for w in &mut wave {
+            *w = (*w / self.wave_peak).clamp(-1.0, 1.0);
+        }
+        wave
     }
 }
 
@@ -488,6 +599,43 @@ mod tests {
         assert!(b.mid > 0.8 && b.bass < 0.2 && b.treble < 0.2, "{b:?}");
         let b = run_tone(8000.0, 1.0);
         assert!(b.treble > 0.8 && b.bass < 0.2 && b.mid < 0.2, "{b:?}");
+    }
+
+    #[test]
+    fn spectrum_peaks_where_the_tone_is() {
+        let band_of = |hz: f32| ((hz / SPECTRUM_LOW).ln() / (SPECTRUM_HIGH / SPECTRUM_LOW).ln() * SPECTRUM_BANDS as f32) as usize;
+        for hz in [100.0, 1000.0, 6000.0] {
+            let b = run_tone(hz, 1.0);
+            let top = (0..SPECTRUM_BANDS).max_by(|&x, &y| b.spectrum[x].total_cmp(&b.spectrum[y])).unwrap();
+            assert!(top.abs_diff(band_of(hz)) <= 1, "{hz} Hz → banda {top}, esperaba {}: {:?}", band_of(hz), b.spectrum);
+            assert!(b.spectrum[top] > 0.8);
+            // Lejos del tono, nada.
+            assert!(b.spectrum.iter().enumerate().filter(|(i, _)| i.abs_diff(top) > 6).all(|(_, v)| *v < 0.3), "{:?}", b.spectrum);
+        }
+        // En silencio, el espectro queda vacío (no se amplifica el ruido).
+        let mut a = Analyzer::new(SR);
+        a.push(&vec![0.0; FFT_SIZE]);
+        assert!(a.analyze(1.0 / ANALYSIS_HZ).spectrum.iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn the_scope_starts_on_a_rising_zero_crossing() {
+        // 86 Hz: unos dos ciclos en la ventana del osciloscopio, que se dispara siempre en
+        // el mismo punto de la onda aunque el tono avance entre análisis.
+        let mut a = Analyzer::new(SR);
+        let hop = (SR as f32 / ANALYSIS_HZ) as usize;
+        let mut waves = Vec::new();
+        for i in 0..40 {
+            a.push(&sine(86.0, 0.3, hop, i * hop));
+            waves.push(a.analyze(1.0 / ANALYSIS_HZ).wave);
+        }
+        for w in &waves[10..] {
+            assert!(w[0].abs() < 0.35 && w[2] > w[0], "{w:?}");
+            assert!(w.iter().any(|v| *v > 0.8) && w.iter().any(|v| *v < -0.8), "ganancia automática: {w:?}");
+            // Estable: casi igual al cuadro anterior.
+            let first = &waves[10];
+            assert!(w.iter().zip(first).all(|(x, y)| (x - y).abs() < 0.25), "{w:?} vs {first:?}");
+        }
     }
 
     #[test]

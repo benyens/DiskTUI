@@ -153,7 +153,7 @@ TECLAS
   + / -      volumen        h         mostrar u ocultar el HUD
   e          cambiar de escena (automática y todas las escenas)
   /          cartelera de escenas: todas en vivo, con búsqueda
-  j          minijuego de ritmo: ← ↓ ↑ → al compás ([ ] sincronía, Esc sale del juego)
+  j          minijuego de ritmo: ← ↓ ↑ → al compás (c calibra, [ ] sincronía, Esc sale)
   x          sacar de tu lista la escena que se ve (o agregarla)
   E          fijar la escena que se ve para esta canción (o soltarla)
   g          grabar un GIF de 8 segundos en ~/Pictures/DiskTUI
@@ -737,10 +737,30 @@ fn run(
                     show_help = false;
                     continue;
                 }
-                // Jugando: las flechas son los carriles, Esc sale del juego, [ ] la sincronía.
+                // Jugando: las flechas son los carriles, Esc sale del juego, [ ] la sincronía,
+                // c calibra (y mientras tanto, espacio o una flecha marcan el compás).
                 if let Some(g) = game.as_mut() {
+                    let late = if session.playing() { last.elapsed().as_secs_f32() } else { 0.0 };
+                    if g.calibrating() {
+                        if rhythm::lane_of(key.code).is_some() || key.code == KeyCode::Char(' ') {
+                            if let Some(offset) = g.tap(g.time + late) {
+                                rhythm_offset = offset;
+                                let mut saved = Settings::load();
+                                saved.rhythm_offset_ms = (offset * 1000.0).round() as i32;
+                                saved.save();
+                            }
+                            continue;
+                        }
+                        if matches!(key.code, KeyCode::Esc | KeyCode::Char('c')) {
+                            g.toggle_calibration();
+                            continue;
+                        }
+                    }
+                    if key.code == KeyCode::Char('c') && !key.modifiers.contains(KeyModifiers::CONTROL) {
+                        g.toggle_calibration();
+                        continue;
+                    }
                     if let Some(lane) = rhythm::lane_of(key.code) {
-                        let late = if session.playing() { last.elapsed().as_secs_f32() } else { 0.0 };
                         g.press(lane, g.time + late);
                         continue;
                     }
@@ -848,7 +868,7 @@ fn run(
                     KeyCode::Char('/') => gallery = Some(gallery::Gallery::new(choice)),
                     KeyCode::Char('j') => {
                         game = Some(rhythm::Rhythm::new(tracks_seen.wrapping_mul(7919) ^ 0x51DE, rhythm_offset));
-                        notice = Some(("minijuego: ← ↓ ↑ → cuando la flecha llega a la línea · Esc para salir".to_string(), Instant::now()));
+                        notice = Some(("minijuego: ← ↓ ↑ → cuando la flecha llega a la línea · c calibra · Esc sale".to_string(), Instant::now()));
                     }
                     KeyCode::Char('e') => {
                         choice = choice.next();

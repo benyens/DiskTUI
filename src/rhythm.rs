@@ -10,6 +10,11 @@
 //! Mientras se juega, las flechas son del juego (no adelantan la canción) y `Esc` sale del
 //! juego, no del programa. `[` y `]` corren la sincronía si las notas se sienten adelantadas
 //! o atrasadas (por la demora del audio).
+//!
+//! Calibración (`c` jugando): las notas se van y queda un círculo que late en el pulso
+//! previsto. Se toca espacio (o una flecha) al compás que se oye, 16 veces; la mediana de
+//! cuánto antes o después cae cada toque es la sincronía. Si los toques salen muy
+//! disparejos, no se cambia nada y se pide intentar de nuevo.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -27,6 +32,10 @@ use crate::palette::Palette;
 
 /// Segundos que tarda una nota desde que aparece arriba hasta la línea.
 pub const LEAD: f32 = 1.8;
+/// Toques que pide la calibración (los dos primeros son de calentamiento).
+pub const CALIBRATION_TAPS: usize = 16;
+/// Si los toques se desvían más que esto de su mediana (en promedio), no se calibra.
+const CALIBRATION_SPREAD: f32 = 0.06;
 /// Ventanas de acierto, en segundos a cada lado del golpe.
 const PERFECT: f32 = 0.05;
 const GOOD: f32 = 0.10;
@@ -68,6 +77,19 @@ impl Judge {
             Judge::Miss => 0.0,
         }
     }
+}
+
+/// Mediana de los desfases y cuánto se desvían de ella en promedio.
+fn settle(taps: &[f32]) -> (f32, f32) {
+    if taps.is_empty() {
+        return (0.0, f32::INFINITY);
+    }
+    let mut sorted = taps.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let n = sorted.len();
+    let median = if n % 2 == 1 { sorted[n / 2] } else { (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0 };
+    let spread = taps.iter().map(|t| (t - median).abs()).sum::<f32>() / n as f32;
+    (median, spread)
 }
 
 /// El carril de una tecla: ← ↓ ↑ →.
@@ -122,6 +144,12 @@ pub struct Rhythm {
     /// Resumen de la canción anterior, por unos segundos.
     summary: Option<(String, f32)>,
     seed: u32,
+    /// Pulso previsto: (próximo golpe en el reloj del juego, duración del pulso).
+    grid: Option<(f32, f32)>,
+    /// Calibrando: el desfase de cada toque contra el pulso más cercano.
+    calibration: Option<Vec<f32>>,
+    /// Lo que salió de la última calibración, por unos segundos.
+    calibrated: Option<(String, f32)>,
 }
 
 fn hash(a: u32, b: u32) -> f32 {
@@ -155,7 +183,49 @@ impl Rhythm {
             record: 0,
             summary: None,
             seed,
+            grid: None,
+            calibration: None,
+            calibrated: None,
         }
+    }
+
+    pub fn calibrating(&self) -> bool {
+        self.calibration.is_some()
+    }
+
+    /// Empieza a calibrar (sin notas mientras tanto) o cancela la calibración.
+    pub fn toggle_calibration(&mut self) {
+        if self.calibration.take().is_none() {
+            self.calibration = Some(Vec::new());
+            self.notes.clear();
+            self.feedback = None;
+            self.calibrated = None;
+        }
+        self.scheduled = self.time;
+    }
+
+    /// Un toque de la calibración en el instante `at` del reloj del juego. Al completar los
+    /// toques devuelve la sincronía nueva (y la deja puesta); si salieron muy disparejos,
+    /// no cambia nada.
+    pub fn tap(&mut self, at: f32) -> Option<f32> {
+        let (next, period) = self.grid?;
+        let taps = self.calibration.as_mut()?;
+        // Cuánto antes (−) o después (+) del golpe más cercano.
+        let d = at - next;
+        taps.push(d - period * (d / period).round());
+        self.flashes = [1.0; 4];
+        if taps.len() < CALIBRATION_TAPS {
+            return None;
+        }
+        let taps = self.calibration.take().unwrap_or_default();
+        let (offset, spread) = settle(&taps[2..]);
+        if spread > CALIBRATION_SPREAD {
+            self.calibrated = Some(("los toques salieron muy disparejos: prueba otra vez con c".to_string(), 0.0));
+            return None;
+        }
+        self.offset = offset.clamp(-0.4, 0.4);
+        self.calibrated = Some((format!("sincronía calibrada: {:+.0} ms", self.offset * 1000.0), 0.0));
+        Some(self.offset)
     }
 
     /// Precisión de lo jugado, 0..1 (1 si todavía no hay notas).
@@ -216,6 +286,12 @@ impl Rhythm {
                 self.summary = None;
             }
         }
+        if let Some((_, age)) = &mut self.calibrated {
+            *age += dt;
+            if *age > 6.0 {
+                self.calibrated = None;
+            }
+        }
         if !playing {
             return;
         }
@@ -225,10 +301,16 @@ impl Rhythm {
             self.fever = 1.0;
         }
         let song = bands.song;
+        self.grid = None;
         if song.bpm > 0.0 && song.tempo_confidence > 0.15 {
-            // Con tempos muy rápidos, una nota cada dos pulsos: si no, no hay dedos.
-            let period = 60.0 / song.bpm * if song.bpm > 160.0 { 2.0 } else { 1.0 };
             let next = self.time + (1.0 - bands.beat_phase.clamp(0.0, 1.0)) * 60.0 / song.bpm;
+            self.grid = Some((next, 60.0 / song.bpm));
+        }
+        if let Some((next, beat)) = self.grid
+            && self.calibration.is_none()
+        {
+            // Con tempos muy rápidos, una nota cada dos pulsos: si no, no hay dedos.
+            let period = beat * if song.bpm > 160.0 { 2.0 } else { 1.0 };
             let mut k = 0;
             loop {
                 let at = next + k as f32 * period;
@@ -357,6 +439,10 @@ impl Rhythm {
                 canvas.paint(x as i32, y, Rgb(0.0, 0.0, 0.0), if between { 0.4 } else { 0.55 });
             }
         }
+        if let Some(taps) = &self.calibration {
+            self.draw_calibration(canvas, pal, taps, x0, field);
+            return;
+        }
         for lane in 0..4 {
             let lx = x0 + lane * (lane_w + gap);
             if self.flashes[lane] > 0.02 {
@@ -402,6 +488,57 @@ impl Rhythm {
         }
     }
 
+    /// Calibración: un círculo que late en el pulso previsto y, abajo, dónde cayó cada toque
+    /// (a la izquierda, antes del golpe; a la derecha, después).
+    fn draw_calibration(&self, canvas: &mut Canvas, pal: &Palette, taps: &[f32], x0: usize, field: usize) {
+        let h = canvas.px_h() as f32;
+        let (cx, cy) = (x0 as f32 + field as f32 / 2.0, h * 0.40);
+        let radius = (field as f32 * 0.3).min(h * 0.22);
+        let flash = match self.grid {
+            Some((next, period)) if period > 0.0 => {
+                let since = 1.0 - ((next - self.time) / period).clamp(0.0, 1.0);
+                (-since * 7.0).exp()
+            }
+            _ => 0.0,
+        };
+        let ring = pal.petal.mix(Rgb::WHITE, 0.3);
+        let thick = 1.2 + 1.8 * flash;
+        let (r0, r1) = ((cy - radius - 4.0) as i32, (cy + radius + 4.0) as i32);
+        for y in r0..=r1 {
+            for x in (cx - radius - 4.0) as i32..=(cx + radius + 4.0) as i32 {
+                let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                let edge = (thick - (d - radius).abs()).clamp(0.0, 1.0);
+                if edge > 0.0 {
+                    canvas.paint(x, y, ring, edge * (0.35 + 0.65 * flash));
+                } else if d < radius {
+                    canvas.paint(x, y, ring, 0.22 * flash);
+                }
+            }
+        }
+        // La regla: ±200 ms a lo ancho de la cancha, con marcas cada 50 ms.
+        let line_y = (h * 0.80) as i32;
+        let span = 0.2;
+        let x_of = |d: f32| cx + d / span * field as f32 / 2.0;
+        for x in x0..x0 + field {
+            canvas.paint(x as i32, line_y, Rgb(0.6, 0.6, 0.65), 0.5);
+        }
+        for k in -4..=4 {
+            let x = x_of(k as f32 * 0.05) as i32;
+            let tall = if k == 0 { 5 } else if k % 2 == 0 { 3 } else { 2 };
+            for y in line_y - tall..=line_y + tall {
+                canvas.paint(x, y, if k == 0 { Rgb::WHITE } else { Rgb(0.6, 0.6, 0.65) }, if k == 0 { 0.9 } else { 0.5 });
+            }
+        }
+        for (i, d) in taps.iter().enumerate() {
+            let x = x_of(d.clamp(-span, span)) as i32;
+            let y = line_y - 4 - (i % 4) as i32 * 2;
+            let c = Self::lane_color(i % 4, pal);
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                canvas.paint(x + dx - 1, y + dy - 1, c, if i + 1 == taps.len() { 1.0 } else { 0.75 });
+            }
+        }
+    }
+
     /// Los textos: puntaje y combo arriba de la cancha, la calificación sobre la línea, y el
     /// resumen de la canción anterior. `area` es la misma zona donde se dibujó el lienzo.
     pub fn draw_text(&self, buf: &mut Buffer, area: Rect, pal: &Palette, mode: ColorMode, waiting: bool) {
@@ -411,6 +548,22 @@ impl Rhythm {
         let bright = Rgb(0.95, 0.95, 0.95);
         let dim = Rgb(0.6, 0.6, 0.65);
         let center = |text: &str| fx + field_w.saturating_sub(Span::raw(text).width() as u16) / 2;
+        if let Some(taps) = &self.calibration {
+            let title = "calibración: toca espacio al compás";
+            put(buf, area, mode, center(title), area.y, title, bright, true);
+            let progress = format!("{} / {CALIBRATION_TAPS}  ·  c o Esc cancela", taps.len());
+            put(buf, area, mode, center(&progress), area.y + 1, &progress, dim, false);
+            if waiting {
+                let text = "esperando el pulso…";
+                put(buf, area, mode, center(text), area.y + 3, text, dim, false);
+            }
+            // Bajo la regla (que va al 80% del alto): antes a la izquierda, después a la derecha.
+            let row = (area.y + (area.height as f32 * 0.80) as u16 + 3).min(area.bottom().saturating_sub(1));
+            put(buf, area, mode, fx, row, "← antes", dim, false);
+            let after = "después →";
+            put(buf, area, mode, fx + field_w.saturating_sub(Span::raw(after).width() as u16), row, after, dim, false);
+            return;
+        }
         let score = format!("{} pts", thousands(self.score));
         put(buf, area, mode, center(&score), area.y, &score, bright, true);
         let mut info = format!("combo {}  ·  {:.0}%", self.combo, self.accuracy() * 100.0);
@@ -447,6 +600,10 @@ impl Rhythm {
         }
         if let Some((text, _)) = &self.summary {
             put(buf, area, mode, center(text), row, text, pal.accent.mix(Rgb::WHITE, 0.4), false);
+            row = row.saturating_sub(1);
+        }
+        if let Some((text, _)) = &self.calibrated {
+            put(buf, area, mode, center(text), row, text, pal.petal.mix(Rgb::WHITE, 0.4), true);
         }
     }
 }
@@ -596,6 +753,52 @@ mod tests {
             let phase = ((r.time + 1.0 / 60.0) / period).fract();
             r.update(1.0 / 60.0, &bands(phase, bpm, intensity), true);
         }
+    }
+
+    #[test]
+    fn calibration_finds_the_offset_from_steady_taps() {
+        let mut r = Rhythm::new(5, 0.0);
+        play(&mut r, 120.0, 0.5, 1.0);
+        assert!(!r.notes.is_empty());
+        r.toggle_calibration();
+        assert!(r.calibrating() && r.notes.is_empty());
+        // Toques siempre 60 ms después del golpe (con un poco de temblor): esa es la sincronía.
+        let mut result = None;
+        for i in 0..CALIBRATION_TAPS {
+            play(&mut r, 120.0, 0.5, 0.5);
+            assert!(r.notes.is_empty(), "sin notas mientras se calibra");
+            let (next, period) = r.grid.unwrap();
+            let beat = next - period;
+            let jitter = [0.0, 0.012, -0.01, 0.006][i % 4];
+            result = r.tap(beat + 0.06 + jitter);
+        }
+        let offset = result.expect("calibra al toque 16");
+        assert!((offset - 0.06).abs() < 0.012, "{offset}");
+        assert!((r.offset - offset).abs() < 1e-6 && !r.calibrating());
+        // Vuelven las notas.
+        play(&mut r, 120.0, 0.5, 1.0);
+        assert!(!r.notes.is_empty());
+    }
+
+    #[test]
+    fn uneven_taps_change_nothing() {
+        let mut r = Rhythm::new(6, 0.03);
+        play(&mut r, 100.0, 0.5, 1.0);
+        r.toggle_calibration();
+        let mut result = Some(1.0);
+        for i in 0..CALIBRATION_TAPS {
+            play(&mut r, 100.0, 0.5, 0.6);
+            let (next, _) = r.grid.unwrap();
+            // A cualquier parte del pulso.
+            result = r.tap(next + [0.0, 0.2, -0.17, 0.1, -0.25][i % 5]);
+        }
+        assert!(result.is_none());
+        assert!((r.offset - 0.03).abs() < 1e-6, "la sincronía no cambia");
+        assert!(!r.calibrating() && r.calibrated.is_some());
+        // Cancelar a medias también deja todo igual.
+        r.toggle_calibration();
+        r.toggle_calibration();
+        assert!(!r.calibrating());
     }
 
     #[test]

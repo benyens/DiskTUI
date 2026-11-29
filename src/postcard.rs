@@ -43,6 +43,26 @@ pub fn save(canvas: &Canvas, artist: &str, title: &str, quote: Option<&str>) -> 
     Ok(path)
 }
 
+/// Fondo de pantalla: la escena se dibuja en un lienzo de estas celdas (480×270 píxeles)
+/// y cada píxel sale como un cuadrado de 8×8: 3840×2160, 4K en pixel art.
+pub const WALLPAPER: (usize, usize) = (480, 135);
+
+/// Guarda el fondo de pantalla en segundo plano (codificar 4K toma un momento); la ruta
+/// llega por el canal.
+pub fn wallpaper(canvas: Canvas, artist: &str, title: &str) -> mpsc::Receiver<Result<PathBuf>> {
+    let (tx, rx) = mpsc::channel();
+    let name = format!("{title} (fondo 4K)");
+    let artist = artist.to_string();
+    std::thread::spawn(move || {
+        let result = target(&artist, &name, "png").and_then(|path| {
+            canvas.to_image().save(&path).with_context(|| format!("no se pudo guardar {}", path.display()))?;
+            Ok(path)
+        });
+        let _ = tx.send(result);
+    });
+    rx
+}
+
 /// Escribe `line` abajo de la imagen, como subtítulo de película: una franja oscura y el
 /// texto centrado, en uno o dos renglones (más chico si no cabe).
 pub fn subtitle(img: &mut image::RgbImage, line: &str) {
@@ -222,6 +242,12 @@ mod tests {
         let mut tiny = image::RgbImage::new(10, 10);
         subtitle(&mut tiny, "hola");
         assert!(tiny.pixels().all(|p| p.0 == [0, 0, 0]));
+    }
+
+    #[test]
+    fn the_wallpaper_canvas_exports_as_4k() {
+        let canvas = Canvas::new(WALLPAPER.0, WALLPAPER.1);
+        assert_eq!(canvas.to_image().dimensions(), (3840, 2160));
     }
 
     #[test]

@@ -669,6 +669,8 @@ fn run(
     // Grabación de GIF en curso, y el guardado en segundo plano de la anterior.
     let mut recording: Option<postcard::Recording> = None;
     let mut gif_job: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf>>> = None;
+    // Fondo de pantalla 4K que se está guardando (tecla `w`).
+    let mut wallpaper_job: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf>>> = None;
     let mut corrections = tuning::Corrections::load();
     let mut favorites = favorites::Favorites::load();
     let mut pins = pins::Pins::load();
@@ -762,14 +764,14 @@ fn run(
                 }
                 match key.code {
                     KeyCode::Char('q') | KeyCode::Esc => {
-                        finish_gif(recording.take(), gif_job.take());
+                        finish_gif(recording.take(), gif_job.take().into_iter().chain(wallpaper_job.take()));
                         return Ok(RunEnd::Quit);
                     }
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         return Ok(RunEnd::Quit);
                     }
                     KeyCode::Char('m') => {
-                        finish_gif(recording.take(), gif_job.take());
+                        finish_gif(recording.take(), gif_job.take().into_iter().chain(wallpaper_job.take()));
                         return Ok(RunEnd::Menu);
                     }
                     KeyCode::Char(' ') => session.toggle_pause(),
@@ -951,6 +953,14 @@ fn run(
                     }
                     KeyCode::Char('n') => session.skip(1),
                     KeyCode::Char('p') => session.skip(-1),
+                    KeyCode::Char('w') if wallpaper_job.is_none() => {
+                        // La escena que se ve, en un lienzo grande y sin textos encima.
+                        let mut big = Canvas::new(postcard::WALLPAPER.0, postcard::WALLPAPER.1);
+                        stage.draw(active, &mut big, &palette);
+                        image_filter.apply(&mut big, filter_clock.elapsed().as_secs_f32());
+                        wallpaper_job = Some(postcard::wallpaper(big, &current.artist, &current.title));
+                        notice = Some(("pintando el fondo de pantalla 4K…".to_string(), Instant::now()));
+                    }
                     KeyCode::Char('s') => {
                         // Con letras (y sin karaoke, que ya queda dibujado), la línea va de subtítulo.
                         let quote = lyric_text.as_ref().filter(|_| show_lyrics && !karaoke).and_then(|l| {
@@ -1237,6 +1247,14 @@ fn run(
         {
             canvas.shade(top as usize * 2, bottom as usize * 2 + 2, 0.6 * card_alpha);
         }
+        if let Some(result) = wallpaper_job.as_ref().and_then(|job| job.try_recv().ok()) {
+            wallpaper_job = None;
+            let text = match result {
+                Ok(_) => format!("fondo de pantalla 4K guardado en {}", paths::pictures_label()),
+                Err(e) => format!("no se pudo guardar el fondo: {e:#}"),
+            };
+            notice = Some((text, Instant::now()));
+        }
         if let Some(result) = gif_job.as_ref().and_then(|job| job.try_recv().ok()) {
             gif_job = None;
             let text = match result {
@@ -1370,7 +1388,8 @@ fn worth_collecting(track: &session::TrackInfo, listened: f32) -> bool {
 /// Simula el demo hasta `secs` y devuelve un cuadro como texto con colores ANSI.
 /// Al salir con un GIF a medias: lo grabado hasta ahí se guarda igual, y se espera a que
 /// termine de escribirse.
-fn finish_gif(recording: Option<postcard::Recording>, job: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf>>>) {
+/// Al salir, espera lo que se está guardando (GIF, fondo de pantalla) para no dejarlo a medias.
+fn finish_gif(recording: Option<postcard::Recording>, job: impl Iterator<Item = std::sync::mpsc::Receiver<Result<std::path::PathBuf>>>) {
     for job in recording.map(postcard::Recording::finish).into_iter().chain(job) {
         let _ = job.recv();
     }

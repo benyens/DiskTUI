@@ -62,6 +62,7 @@ mod render;
 mod scene;
 mod scenery;
 mod session;
+mod shortcuts;
 mod sleep;
 mod spotify;
 mod stage;
@@ -146,6 +147,7 @@ OPCIONES
   -h, --help                Esta ayuda
 
 TECLAS
+  ?          atajos: todas las teclas a la vista
   q / Esc    salir          espacio   pausa
   + / -      volumen        h         mostrar u ocultar el HUD
   e          cambiar de escena (automática y todas las escenas)
@@ -165,6 +167,7 @@ TECLAS
   ← / →      retroceder / adelantar 10 segundos (archivo, Spotify, Apple Music)
   n / p      canción siguiente / anterior (Spotify y Apple Music)
   s          guardar una postal PNG en ~/Pictures/DiskTUI
+  w          fondo de pantalla 4K de la escena que suena (PNG, pixel art)
   f          marcar o desmarcar la canción como favorita (★ en el herbario)
   a          aleatorio en Spotify o Apple Music (encender o apagar)
   r          repetir en Spotify o Apple Music
@@ -678,7 +681,9 @@ fn run(
     let mut current = session.track().clone();
     let mut listened = 0.0f32;
     let mut song = features::Song::default();
-    let mut notice: Option<(String, Instant)> = None;
+    let mut notice: Option<(String, Instant)> = Some(("? para ver los atajos".to_string(), Instant::now()));
+    // Panel de atajos (tecla `?`).
+    let mut show_help = false;
     let mut last = Instant::now();
     let mut next_frame = Instant::now();
     // Al terminar el archivo, la planta queda unos segundos antes de salir.
@@ -722,6 +727,11 @@ fn run(
                             notice = Some((format!("escena: {}", pick.name()), Instant::now()));
                         }
                     }
+                    continue;
+                }
+                // Con la ayuda abierta, ? o Esc la cierran.
+                if show_help && matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
+                    show_help = false;
                     continue;
                 }
                 // Jugando: las flechas son los carriles, Esc sale del juego, [ ] la sincronía.
@@ -831,6 +841,7 @@ fn run(
                         let text = if show_card { "tarjeta de canción: encendida" } else { "tarjeta de canción: apagada" };
                         notice = Some((text.to_string(), Instant::now()));
                     }
+                    KeyCode::Char('?') => show_help = true,
                     KeyCode::Char('/') => gallery = Some(gallery::Gallery::new(choice)),
                     KeyCode::Char('j') => {
                         game = Some(rhythm::Rhythm::new(tracks_seen.wrapping_mul(7919) ^ 0x51DE, rhythm_offset));
@@ -1300,6 +1311,9 @@ fn run(
                         mode,
                     };
                     ui::draw_analysis(frame.buffer_mut(), plant_area, &analysis);
+                }
+                if show_help {
+                    shortcuts::draw(frame.buffer_mut(), area, &palette, mode);
                 }
             }
             // Los cambios de color que no se notan no viajan a la terminal.

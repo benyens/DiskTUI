@@ -202,8 +202,24 @@ pub fn view(terminal: &mut DefaultTerminal, mode: ColorMode) -> Result<()> {
     let mut canvas = Canvas::new(1, 1);
     let mut scroll = 0usize;
     let mut notice: Option<(String, Instant)> = None;
+    // Wrapped que se está armando (tecla w en el resumen).
+    let mut wrapped_job: Option<std::sync::mpsc::Receiver<anyhow::Result<std::path::PathBuf>>> = None;
+    // Al salir, espera el wrapped a medio guardar.
+    let finish = |job: &mut Option<std::sync::mpsc::Receiver<anyhow::Result<std::path::PathBuf>>>| {
+        if let Some(job) = job.take() {
+            let _ = job.recv();
+        }
+    };
     let start = Instant::now();
     loop {
+        if let Some(result) = wrapped_job.as_ref().and_then(|job| job.try_recv().ok()) {
+            wrapped_job = None;
+            let text = match result {
+                Ok(_) => format!("wrapped guardado en {}", crate::paths::pictures_label()),
+                Err(e) => format!("no se pudo guardar el wrapped: {e:#}"),
+            };
+            notice = Some((text, Instant::now()));
+        }
         let entries: Vec<&Entry> =
             all.iter().filter(|e| !only_favorites || favorites.contains(&e.artist, &e.title)).collect();
         let size = terminal.size()?;
@@ -216,7 +232,19 @@ pub fn view(terminal: &mut DefaultTerminal, mode: ColorMode) -> Result<()> {
         while event::poll(Duration::ZERO)? {
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press && summary.is_some() => match key.code {
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(()),
+                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        finish(&mut wrapped_job);
+                        return Ok(());
+                    }
+                    KeyCode::Char('w') if wrapped_job.is_none() => {
+                        let period = summary.unwrap_or(crate::summary::Period::Week);
+                        let s = crate::summary::Summary::of(&all, &today(), period, |e| favorites.contains(&e.artist, &e.title));
+                        let text = if s.songs == 0 { format!("no hay canciones en {}", period.name()) } else { "armando el wrapped…".to_string() };
+                        if s.songs > 0 {
+                            wrapped_job = Some(crate::wrapped::save(s, period));
+                        }
+                        notice = Some((text, Instant::now()));
+                    }
                     KeyCode::Esc | KeyCode::Char('r') | KeyCode::Char('q') => summary = None,
                     KeyCode::Left => summary = summary.map(|p| p.step(-1)),
                     KeyCode::Right | KeyCode::Tab => summary = summary.map(|p| p.step(1)),
@@ -232,9 +260,15 @@ pub fn view(terminal: &mut DefaultTerminal, mode: ColorMode) -> Result<()> {
                     _ => {}
                 },
                 Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
-                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('g') | KeyCode::Enter => return Ok(()),
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('g') | KeyCode::Enter => {
+                        finish(&mut wrapped_job);
+                        return Ok(());
+                    }
                     KeyCode::Char('r') => summary = Some(crate::summary::Period::Week),
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(()),
+                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        finish(&mut wrapped_job);
+                        return Ok(());
+                    }
                     KeyCode::Up => scroll = scroll.saturating_sub(1),
                     KeyCode::Down => scroll = (scroll + 1).min(max_scroll),
                     KeyCode::Char('f') => {
@@ -313,7 +347,7 @@ pub fn view(terminal: &mut DefaultTerminal, mode: ColorMode) -> Result<()> {
                 let dim = pal.bg_top.mix(Rgb::WHITE, 0.45);
                 let footer = match notice.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(5)) {
                     Some((text, _)) => format!(" {text}"),
-                    None => " ←→ semana, mes o todo · p guarda el resumen como imagen · r o Esc vuelve al herbario".to_string(),
+                    None => " ←→ semana, mes o todo · p imagen · w wrapped (GIF para historias) · r o Esc vuelve".to_string(),
                 };
                 put(buf, area, mode, 0, area.height.saturating_sub(1), &footer, dim, area.width as usize);
             })?;

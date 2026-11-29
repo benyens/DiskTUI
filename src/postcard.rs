@@ -211,6 +211,11 @@ impl Recording {
 }
 
 fn encode_gif(frames: Vec<image::RgbaImage>, path: &Path) -> Result<()> {
+    encode_gif_at(frames, path, GIF_FPS)
+}
+
+/// Codifica los cuadros como GIF que se repite, a `fps` cuadros por segundo.
+pub fn encode_gif_at(frames: Vec<image::RgbaImage>, path: &Path, fps: f32) -> Result<()> {
     use image::codecs::gif::{GifEncoder, Repeat};
     if frames.is_empty() {
         return Err(anyhow!("la grabación quedó vacía"));
@@ -218,7 +223,7 @@ fn encode_gif(frames: Vec<image::RgbaImage>, path: &Path) -> Result<()> {
     let file = std::fs::File::create(path).with_context(|| format!("no se pudo crear {}", path.display()))?;
     let mut encoder = GifEncoder::new_with_speed(std::io::BufWriter::new(file), 10);
     encoder.set_repeat(Repeat::Infinite)?;
-    let delay = image::Delay::from_numer_denom_ms((1000.0 / GIF_FPS) as u32, 1);
+    let delay = image::Delay::from_numer_denom_ms((1000.0 / fps) as u32, 1);
     for frame in frames {
         encoder.encode_frame(image::Frame::from_parts(frame, 0, 0, delay))?;
     }

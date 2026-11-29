@@ -28,6 +28,7 @@ mod desert;
 mod fair;
 mod warp;
 mod window;
+mod wrapped;
 mod lanterns;
 mod synth;
 mod album;

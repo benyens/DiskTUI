@@ -138,7 +138,7 @@ OPCIONES
   --ahorro                  Gasta menos batería: 30 FPS como máximo
   --dormir <minutos>        Temporizador: baja el volumen al final y pausa
   --reloj                   Muestra la hora en grande sobre la escena (tecla o)
-  --filtro <nombre>         Filtro de imagen: ninguno, crt, pelicula, sueno, noir o retro
+  --filtro <nombre>         Filtro de imagen: ninguno, crt, pelicula, sueno, noir, retro, ascii o matrix
   --hora <HH:MM>            Fija la hora del cielo (para probar cómo se ve)
   --transicion <nombre>     Entre canciones: auto (una distinta cada vez), fundido,
                             mariposas, petalos, iris, ola o destellos
@@ -174,7 +174,7 @@ TECLAS
   r          repetir en Spotify o Apple Music
   z          temporizador para dormir: 15, 30, 45, 60, 90 minutos o apagado
   o          reloj grande (aparece solo tras un rato en pausa)
-  i          filtro de imagen: CRT, película, sueño, noir, retro o ninguno
+  i          filtro de imagen: CRT, película, sueño, noir, retro, ASCII, Matrix o ninguno
   m          volver al menú
 ";
 
@@ -292,7 +292,7 @@ fn parse_args() -> Result<Args> {
             "--reloj" => args.big_clock = true,
             "--filtro" => {
                 let name = value("--filtro")?;
-                args.filter = Some(filter::Filter::parse(&name).ok_or_else(|| anyhow::anyhow!("filtro desconocido: {name} (usa ninguno, crt, pelicula, sueno, noir o retro)"))?);
+                args.filter = Some(filter::Filter::parse(&name).ok_or_else(|| anyhow::anyhow!("filtro desconocido: {name} (usa ninguno, crt, pelicula, sueno, noir, retro, ascii o matrix)"))?);
             }
             "--dormir" => args.sleep = Some(value("--dormir")?.parse::<u32>()?.clamp(1, 600)),
             "--hora" => {

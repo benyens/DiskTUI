@@ -7,11 +7,16 @@
 //! - **sueño**: lo brillante se desborda en un halo suave, colores pastel.
 //! - **noir**: blanco y negro con mucho contraste.
 //! - **retro**: solo 16 colores, como una consola de 8 bits, con tramado ordenado.
+//! - **ASCII**: la escena hecha de caracteres a color, más tinta donde hay más luz.
+//! - **Matrix**: lluvia verde de caracteres; la escena se ve a través de la lluvia.
+//!
+//! Los dos de texto no cambian los píxeles: le dicen al lienzo que muestre cada celda como
+//! un carácter (ver [`TextMode`]). Las postales y los GIF salen igual, con la fuente 8×8.
 //!
 //! Ninguno parpadea cuadro a cuadro: un cambio de brillo en toda la pantalla obliga a la
 //! terminal a redibujarla entera, así que el grano es fijo y lo que se mueve es poco.
 
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, TextMode};
 use crate::color::Rgb;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,10 +27,12 @@ pub enum Filter {
     Dream,
     Noir,
     Retro,
+    Ascii,
+    Matrix,
 }
 
 impl Filter {
-    pub const ALL: [Filter; 6] = [Filter::None, Filter::Crt, Filter::Film, Filter::Dream, Filter::Noir, Filter::Retro];
+    pub const ALL: [Filter; 8] = [Filter::None, Filter::Crt, Filter::Film, Filter::Dream, Filter::Noir, Filter::Retro, Filter::Ascii, Filter::Matrix];
 
     pub fn parse(name: &str) -> Option<Filter> {
         match name.to_lowercase().as_str() {
@@ -35,6 +42,8 @@ impl Filter {
             "sueno" | "sueño" | "dream" => Some(Filter::Dream),
             "noir" | "byn" | "blanco y negro" => Some(Filter::Noir),
             "retro" | "consola" | "8bit" | "8-bit" => Some(Filter::Retro),
+            "ascii" | "texto" | "letras" => Some(Filter::Ascii),
+            "matrix" | "matriz" | "lluvia verde" => Some(Filter::Matrix),
             _ => None,
         }
     }
@@ -47,6 +56,8 @@ impl Filter {
             Filter::Dream => "sueno",
             Filter::Noir => "noir",
             Filter::Retro => "retro",
+            Filter::Ascii => "ascii",
+            Filter::Matrix => "matrix",
         }
     }
 
@@ -58,6 +69,8 @@ impl Filter {
             Filter::Dream => "sueño",
             Filter::Noir => "noir",
             Filter::Retro => "retro (16 colores)",
+            Filter::Ascii => "ASCII",
+            Filter::Matrix => "Matrix",
         }
     }
 
@@ -68,12 +81,17 @@ impl Filter {
 
     /// Aplica el filtro al lienzo. `time` en segundos, para lo poco que se mueve.
     pub fn apply(self, canvas: &mut Canvas, time: f32) {
+        canvas.set_text(match self {
+            Filter::Ascii => TextMode::Ascii,
+            Filter::Matrix => TextMode::Matrix(time),
+            _ => TextMode::Off,
+        });
         let (w, h) = (canvas.w, canvas.px_h());
         if w == 0 || h == 0 {
             return;
         }
         match self {
-            Filter::None => {}
+            Filter::None | Filter::Ascii | Filter::Matrix => {}
             Filter::Crt => crt(canvas, w, h),
             Filter::Film => film(canvas, w, h, time),
             Filter::Dream => dream(canvas, w, h),
@@ -255,8 +273,9 @@ mod tests {
             assert_eq!(Filter::parse(f.key()), Some(f));
         }
         assert_eq!(Filter::parse("película"), Some(Filter::Film));
-        assert_eq!(Filter::None.step(-1), Filter::Retro);
-        assert_eq!(Filter::Retro.step(1), Filter::None);
+        assert_eq!(Filter::None.step(-1), Filter::Matrix);
+        assert_eq!(Filter::Matrix.step(1), Filter::None);
+        assert_eq!(Filter::Retro.step(1), Filter::Ascii);
     }
 
     #[test]
@@ -265,6 +284,41 @@ mod tests {
         let before = c.to_image();
         Filter::None.apply(&mut c, 1.0);
         assert!(c.to_image() == before);
+    }
+
+    #[test]
+    fn text_filters_draw_characters_and_switch_back() {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        let area = Rect::new(0, 0, 40, 12);
+        let render = |c: &Canvas| {
+            let mut buf = Buffer::empty(area);
+            c.render(&mut buf, area, crate::color::ColorMode::True);
+            buf
+        };
+        let mut c = gradient();
+        Filter::Ascii.apply(&mut c, 1.0);
+        let buf = render(&c);
+        // Más luz, más tinta: a la derecha (más claro) caracteres más densos que a la izquierda.
+        let ink = |ch: &str| " .:-=+*#%@".find(ch).unwrap_or(0);
+        assert!(ink(buf[(38, 10)].symbol()) > ink(buf[(1, 1)].symbol()), "{} {}", buf[(38, 10)].symbol(), buf[(1, 1)].symbol());
+        assert!(buf.content.iter().all(|cell| cell.symbol() != "▀"));
+        // La imagen exportada también lleva los caracteres.
+        let img = c.to_image();
+        assert_eq!(img.get_pixel(0, 0).0, [0, 0, 0]);
+        // Matrix: verde, y la lluvia se mueve.
+        Filter::Matrix.apply(&mut c, 3.0);
+        let a = render(&c);
+        Filter::Matrix.apply(&mut c, 3.5);
+        let b = render(&c);
+        assert!(a.content.iter().zip(&b.content).any(|(x, y)| x != y));
+        let greens = a.content.iter().filter(|cell| matches!(cell.fg, ratatui::style::Color::Rgb(r, g, b) if g > r && g > b)).count();
+        assert!(greens > 100, "{greens}");
+        // Al volver a un filtro normal, vuelven los medios bloques.
+        let mut c = gradient();
+        Filter::Matrix.apply(&mut c, 1.0);
+        Filter::None.apply(&mut c, 1.0);
+        assert!(render(&c).content.iter().any(|cell| cell.symbol() == "▀"));
     }
 
     #[test]

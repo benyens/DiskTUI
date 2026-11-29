@@ -11,6 +11,36 @@ use ratatui::style::Style;
 
 use crate::color::{ColorMode, Rgb};
 
+/// Cómo se muestran las celdas: con medios bloques (lo normal) o con caracteres según el
+/// brillo, para los filtros de texto.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum TextMode {
+    #[default]
+    Off,
+    /// Arte ASCII a color: más tinta donde hay más luz.
+    Ascii,
+    /// Lluvia verde de caracteres sobre la escena. El número es el tiempo, en segundos.
+    Matrix(f32),
+}
+
+/// De menos a más tinta.
+const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
+
+/// Caracteres de la lluvia: katakana de ancho simple, números y signos. Para las imágenes,
+/// la fuente de mapa de bits no tiene katakana: se usan los de `RAIN_IMAGE`.
+const RAIN: [char; 24] = ['ﾊ', 'ﾐ', 'ﾋ', 'ｰ', 'ｳ', 'ｼ', 'ﾅ', 'ﾓ', 'ﾆ', 'ｻ', 'ﾜ', 'ﾂ', 'ｵ', 'ﾘ', 'ｱ', 'ﾎ', 'ﾃ', 'ﾏ', '0', '1', '7', 'Z', ':', '='];
+const RAIN_IMAGE: [char; 24] = ['H', 'M', 'K', '-', 'U', 'S', 'N', 'W', 'X', 'Y', 'V', 'T', 'O', 'R', 'A', 'F', 'E', 'J', '0', '1', '7', 'Z', ':', '='];
+
+fn hash(a: u32, b: u32) -> f32 {
+    let mut h = a.wrapping_mul(0x9E37_79B1).wrapping_add(b.wrapping_mul(0x85EB_CA77)).wrapping_add(0x68E3_1DA4);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xC2B2_AE35);
+    h ^= h >> 16;
+    h as f32 / u32::MAX as f32
+}
+
 #[derive(Clone)]
 pub struct Canvas {
     /// Ancho y alto en celdas.
@@ -22,6 +52,8 @@ pub struct Canvas {
     dots: Vec<u8>,
     dot_color: Vec<(f32, f32, f32, f32)>,
     glyphs: Vec<Option<(char, Rgb)>>,
+    /// Filtros de texto: lo pone el filtro de imagen en cada cuadro.
+    text: TextMode,
 }
 
 impl Canvas {
@@ -34,6 +66,7 @@ impl Canvas {
             dots: Vec::new(),
             dot_color: Vec::new(),
             glyphs: Vec::new(),
+            text: TextMode::Off,
         };
         c.resize(w, h);
         c
@@ -55,6 +88,61 @@ impl Canvas {
     /// Alto de la capa de píxeles.
     pub fn px_h(&self) -> usize {
         self.h * 2
+    }
+
+    /// Mostrar las celdas como caracteres (o volver a los medios bloques).
+    pub fn set_text(&mut self, mode: TextMode) {
+        self.text = mode;
+    }
+
+    /// Carácter y color de una celda en modo texto (`None` con el modo apagado).
+    /// `image`: para exportar, con caracteres que tenga la fuente de mapa de bits.
+    fn text_cell(&self, cx: usize, cy: usize, image: bool) -> Option<(char, Rgb)> {
+        let top = self.px[cy * 2 * self.w + cx];
+        let bot = self.px[(cy * 2 + 1) * self.w + cx];
+        let c = top.mix(bot, 0.5);
+        let lum = 0.299 * c.0 + 0.587 * c.1 + 0.114 * c.2;
+        // Un poco levantado: los fondos oscuros quedan en puntos, no en vacío.
+        let ink = (lum / 0.85).clamp(0.0, 1.0).powf(0.75);
+        match self.text {
+            TextMode::Off => None,
+            TextMode::Ascii => {
+                let ch = RAMP[((ink * RAMP.len() as f32) as usize).min(RAMP.len() - 1)];
+                // El color de la celda, más vivo: el carácter ya dice cuánta luz hay.
+                let top_channel = c.0.max(c.1).max(c.2).max(0.02);
+                let vivid = Rgb((c.0 / top_channel).min(1.0), (c.1 / top_channel).min(1.0), (c.2 / top_channel).min(1.0));
+                Some((ch, c.mix(vivid, 0.55).scale(0.45 + 0.55 * ink)))
+            }
+            TextMode::Matrix(time) => {
+                let (x, y) = (cx as u32, cy as u32);
+                // Una gota por columna, con su velocidad y su cola.
+                let speed = 7.0 + 13.0 * hash(x, 1);
+                let tail = 5.0 + 13.0 * hash(x, 2);
+                let span = self.h as f32 + tail + 6.0 * hash(x, 3);
+                let head = ((time * speed + 97.0 * hash(x, 4)) % span).floor();
+                let behind = head - cy as f32;
+                let rain = if behind == 0.0 {
+                    1.0
+                } else if behind > 0.0 && behind < tail {
+                    // En escalones: la cola se apaga de a octavos.
+                    ((1.0 - behind / tail).powf(1.5) * 8.0).round() / 8.0 * 0.75
+                } else {
+                    0.0
+                };
+                // Lo oscuro de la escena solo se ve cuando pasa la lluvia; lo claro, siempre.
+                let scene = ((ink - 0.2) / 0.55).clamp(0.0, 1.0);
+                let light = (scene * 0.85 + rain * 0.6).min(1.0);
+                if light < 0.08 {
+                    return Some((' ', Rgb::BLACK));
+                }
+                // Cada carácter cambia cada tanto; la cabeza de la gota, en cada paso.
+                let epoch = if behind == 0.0 { head as u32 } else { (time * (0.15 + 0.45 * hash(x ^ 0x55, y))) as u32 };
+                let k = (hash(x.wrapping_mul(31) ^ epoch, y) * RAIN.len() as f32) as usize % RAIN.len();
+                let ch = if image { RAIN_IMAGE[k] } else { RAIN[k] };
+                let color = if behind == 0.0 { Rgb(0.78, 1.0, 0.82) } else { Rgb(0.04 + 0.2 * light * light, 0.18 + 0.82 * light, 0.07 + 0.25 * light * light) };
+                Some((ch, color))
+            }
+        }
     }
 
     /// Limpia las tres capas y pinta el fondo con `f(x, y)` por píxel.
@@ -333,9 +421,25 @@ impl Canvas {
                 let (x0, y0) = (cx as u32 * CW, cy as u32 * CH);
                 let top = self.px[cy * 2 * self.w + cx];
                 let bot = self.px[(cy * 2 + 1) * self.w + cx];
+                let solid = self.cover[cy * 2 * self.w + cx].max(self.cover[(cy * 2 + 1) * self.w + cx]);
+                if self.glyphs[i].is_none()
+                    && (self.dots[i] == 0 || solid >= 0.5)
+                    && let Some((ch, color)) = self.text_cell(cx, cy, true)
+                {
+                    // Modo texto: el carácter de la fuente 8×8, estirado al doble de alto.
+                    fill(&mut img, x0, y0, CW, CH, Rgb::BLACK);
+                    for (row, bits) in crate::text::glyph(ch).iter().enumerate() {
+                        for col in 0..8 {
+                            if bits >> col & 1 != 0 {
+                                fill(&mut img, x0 + col, y0 + row as u32 * 2, 1, 2, color);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let (top, bot) = if self.text == TextMode::Off { (top, bot) } else { (Rgb::BLACK, Rgb::BLACK) };
                 fill(&mut img, x0, y0, CW, CH / 2, top);
                 fill(&mut img, x0, y0 + CH / 2, CW, CH / 2, bot);
-                let solid = self.cover[cy * 2 * self.w + cx].max(self.cover[(cy * 2 + 1) * self.w + cx]);
                 if let Some((ch, color)) = self.glyphs[i] {
                     let bg = top.mix(bot, 0.5);
                     match ch {
@@ -379,6 +483,15 @@ impl Canvas {
                 let bot = self.px[(cy * 2 + 1) * self.w + cx];
                 let solid = self.cover[cy * 2 * self.w + cx].max(self.cover[(cy * 2 + 1) * self.w + cx]);
                 let cell = &mut buf[(area.x + cx as u16, area.y + cy as u16)];
+                // Modo texto: fondo negro; los glifos y el Braille de la escena se quedan.
+                let (top, bot) = if self.text == TextMode::Off { (top, bot) } else { (Rgb::BLACK, Rgb::BLACK) };
+                if self.glyphs[i].is_none()
+                    && (self.dots[i] == 0 || solid >= 0.5)
+                    && let Some((ch, color)) = self.text_cell(cx, cy, false)
+                {
+                    cell.set_char(ch).set_style(Style::new().fg(mode.color(color)).bg(mode.color(Rgb::BLACK)));
+                    continue;
+                }
 
                 if let Some((ch, color)) = self.glyphs[i] {
                     cell.set_char(ch).set_style(

@@ -150,8 +150,9 @@ impl Spectrum {
         let max_h = (floor - top).max(4.0);
         let seg = if max_h >= 36.0 { 4.0 } else { 2.0 };
         let segments = (max_h / seg).floor().max(1.0) as usize;
-        let margin = (w / 24.0).round().max(1.0);
-        let slot = (w - 2.0 * margin) / SPECTRUM_BANDS as f32;
+        // Todas las barras del mismo ancho (en píxeles enteros), centradas.
+        let slot = ((w - 2.0 * (w / 24.0).round().max(1.0)) / SPECTRUM_BANDS as f32).floor().max(1.0);
+        let margin = ((w - slot * SPECTRUM_BANDS as f32) / 2.0).floor().max(0.0);
         let gap = if slot >= 3.0 { 1.0 } else { 0.0 };
         let shine = self.shine();
         let sky_top = pal.bg_top.scale(0.30);

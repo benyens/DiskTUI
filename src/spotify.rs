@@ -548,6 +548,10 @@ impl SpotifySession {
 }
 
 impl Session for SpotifySession {
+    fn clip(&self) -> Option<std::sync::Arc<crate::clip::ClipRing>> {
+        Some(self.capture.link.clip.clone())
+    }
+
     fn tick(&mut self, dt: f32) -> Tick {
         let mut tick = Tick { bands: drain_bands(&self.rx, &mut self.last), ..Tick::default() };
         while let Ok(update) = self.updates.try_recv() {

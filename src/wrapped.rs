@@ -7,7 +7,9 @@
 //! hacia arriba y las barras crecen al entrar cada tarjeta.
 //!
 //! Las escenas se animan con las bandas del demo (no hay audio aquí), con el ánimo de cada
-//! tarjeta. Todo se arma y se codifica en un hilo aparte.
+//! tarjeta. Todo se arma y se codifica en un hilo aparte. Con ffmpeg instalado sale en MP4
+//! de 1080×1920 a 24 cuadros por segundo (sin sonido: la música se la pones en la app);
+//! si no, en GIF.
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -27,9 +29,18 @@ use crate::text;
 
 /// La escena se dibuja en este lienzo: 45×40 celdas son 360×640 píxeles (9:16).
 const CELLS: (usize, usize) = (45, 40);
-const FPS: f32 = 8.0;
-/// Cuadros por tarjeta (dos segundos).
-const CARD_FRAMES: usize = 16;
+
+/// Ritmo de las tarjetas según el formato.
+struct Pace {
+    fps: f32,
+    /// Cuadros por tarjeta.
+    card_frames: usize,
+}
+
+/// GIF: 8 cuadros por segundo, dos segundos por tarjeta (más, y pesa demasiado).
+const GIF_PACE: Pace = Pace { fps: 8.0, card_frames: 16 };
+/// Video: 24 cuadros por segundo, dos segundos y medio por tarjeta.
+const VIDEO_PACE: Pace = Pace { fps: 24.0, card_frames: 60 };
 /// Cuánto se ve la escena detrás del texto.
 const BACKDROP: f32 = 0.38;
 
@@ -86,8 +97,15 @@ fn look(card: Card, s: &Summary) -> (SceneKind, Mood, Rgb) {
 
 /// Todos los cuadros del GIF.
 pub fn frames(s: &Summary, period: Period) -> Vec<RgbImage> {
+    let mut out = Vec::with_capacity(cards(s).len() * GIF_PACE.card_frames);
+    render(s, period, &GIF_PACE, |frame| out.push(frame));
+    out
+}
+
+/// Arma los cuadros uno por uno y se los pasa a `emit` (al video van directo, sin juntarlos
+/// en memoria).
+fn render(s: &Summary, period: Period, pace: &Pace, mut emit: impl FnMut(RgbImage)) {
     let list = cards(s);
-    let mut out = Vec::with_capacity(list.len() * CARD_FRAMES);
     for (index, card) in list.iter().enumerate() {
         let (kind, mood, color) = look(*card, s);
         let pal = Palette { petal: color, petal_light: color.mix(Rgb::WHITE, 0.4), ..Palette::default() };
@@ -95,7 +113,7 @@ pub fn frames(s: &Summary, period: Period) -> Vec<RgbImage> {
         let mut stage = Stage::new(seed, Garden::new(seed, 3, None));
         let mut canvas = Canvas::new(CELLS.0, CELLS.1);
         let song = crate::demo::song_for(mood);
-        let dt = 1.0 / FPS;
+        let dt = 1.0 / pace.fps;
         let mut t = 20.0;
         let step = |stage: &mut Stage, t: f32| {
             let bands = crate::analysis::Bands { song, ..crate::demo::bands_at(t, 75.0, dt) };
@@ -103,42 +121,49 @@ pub fn frames(s: &Summary, period: Period) -> Vec<RgbImage> {
             stage.update(&frame, CELLS.0, CELLS.1);
         };
         // Un rato antes, para que la escena ya esté viva (flores, fuegos, público).
-        for _ in 0..(4.0 * FPS) as usize {
+        for _ in 0..(4.0 * pace.fps) as usize {
             step(&mut stage, t);
             t += dt;
         }
-        for f in 0..CARD_FRAMES {
+        for f in 0..pace.card_frames {
             step(&mut stage, t);
             t += dt;
             stage.draw(kind, &mut canvas, &pal);
             let mut img = canvas.to_image();
-            // Escena apagada y, al entrar la tarjeta, un fundido desde negro.
-            let fade = BACKDROP * ((f + 1) as f32 / 4.0).min(1.0);
+            // Escena apagada y, al entrar la tarjeta, medio segundo de fundido desde negro.
+            let fade = BACKDROP * ((f + 1) as f32 / (pace.fps * 0.5)).min(1.0);
             for p in img.pixels_mut() {
                 for c in &mut p.0 {
                     *c = (*c as f32 * fade) as u8;
                 }
             }
-            let grow = ((f + 1) as f32 / (CARD_FRAMES as f32 * 0.55)).min(1.0);
+            let grow = ((f + 1) as f32 / (pace.card_frames as f32 * 0.55)).min(1.0);
             let grow = 1.0 - (1.0 - grow).powi(3);
             draw_card(&mut img, *card, s, period, color, grow);
-            stories_bar(&mut img, list.len(), index, (f + 1) as f32 / CARD_FRAMES as f32);
-            out.push(img);
+            stories_bar(&mut img, list.len(), index, (f + 1) as f32 / pace.card_frames as f32);
+            emit(img);
         }
     }
-    out
 }
 
 /// Arma y guarda el GIF en segundo plano; la ruta llega por el canal.
 pub fn save(summary: Summary, period: Period) -> mpsc::Receiver<Result<PathBuf>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
+        let name = format!("Wrapped {}", period.name());
         let result = if summary.songs == 0 {
             Err(anyhow!("no hay canciones en {}", period.name()))
+        } else if let Some(tool) = crate::video::ffmpeg() {
+            crate::postcard::target("", &name, "mp4").and_then(|path| {
+                let encoder = crate::video::Encoder::start(tool, (CELLS.0 as u32 * 8, CELLS.1 as u32 * 16), VIDEO_PACE.fps, crate::video::STORY)?;
+                render(&summary, period, &VIDEO_PACE, |frame| encoder.frame(&frame));
+                encoder.finish(None, &path)?;
+                Ok(path)
+            })
         } else {
-            crate::postcard::target("", &format!("Wrapped {}", period.name()), "gif").and_then(|path| {
+            crate::postcard::target("", &name, "gif").and_then(|path| {
                 let frames = frames(&summary, period).into_iter().map(|f| image::DynamicImage::ImageRgb8(f).into_rgba8()).collect();
-                crate::postcard::encode_gif_at(frames, &path, FPS)?;
+                crate::postcard::encode_gif_at(frames, &path, GIF_PACE.fps)?;
                 Ok(path)
             })
         };
@@ -331,20 +356,44 @@ mod tests {
     fn wrapped_preview() {
         let frames = frames(&summary(), Period::Month).into_iter().map(|f| image::DynamicImage::ImageRgb8(f).into_rgba8()).collect();
         let path = std::env::temp_dir().join("disktui-wrapped.gif");
-        crate::postcard::encode_gif_at(frames, &path, FPS).unwrap();
+        crate::postcard::encode_gif_at(frames, &path, GIF_PACE.fps).unwrap();
         eprintln!("{}", path.display());
+        if let Some(tool) = crate::video::ffmpeg() {
+            let path = std::env::temp_dir().join("disktui-wrapped.mp4");
+            let encoder = crate::video::Encoder::start(tool, (360, 640), VIDEO_PACE.fps, crate::video::STORY).unwrap();
+            render(&summary(), Period::Month, &VIDEO_PACE, |frame| encoder.frame(&frame));
+            encoder.finish(None, &path).unwrap();
+            eprintln!("{}", path.display());
+        }
     }
 
     #[test]
     fn frames_are_vertical_and_change_from_card_to_card() {
         let s = summary();
         let frames = frames(&s, Period::Month);
-        assert_eq!(frames.len(), cards(&s).len() * CARD_FRAMES);
+        let per_card = GIF_PACE.card_frames;
+        assert_eq!(frames.len(), cards(&s).len() * per_card);
         assert!(frames.iter().all(|f| f.dimensions() == (360, 640)));
         // La rayita de la historia avanza.
         let lit = |f: &RgbImage| (0..360).filter(|&x| f.get_pixel(x, 11).0[0] > 200).count();
-        assert!(lit(&frames[CARD_FRAMES * 3]) > lit(&frames[CARD_FRAMES]));
+        assert!(lit(&frames[per_card * 3]) > lit(&frames[per_card]));
         // Dos tarjetas distintas no se ven iguales.
-        assert_ne!(frames[CARD_FRAMES - 1], frames[2 * CARD_FRAMES - 1]);
+        assert_ne!(frames[per_card - 1], frames[2 * per_card - 1]);
+    }
+
+    #[test]
+    fn the_video_takes_its_time_on_each_card() {
+        // En video, cada tarjeta dura dos segundos y medio (a 24 cuadros por segundo), y
+        // los números terminan de contar antes de que se vaya.
+        let s = Summary { songs: 3, distinct: 3, moods: vec![(Mood::Happy, 3)], ..Summary::default() };
+        let mut count = 0;
+        let mut last = None;
+        render(&s, Period::Week, &VIDEO_PACE, |frame| {
+            count += 1;
+            last = Some(frame);
+        });
+        assert_eq!(count, cards(&s).len() * VIDEO_PACE.card_frames);
+        assert_eq!(VIDEO_PACE.card_frames as f32 / VIDEO_PACE.fps, 2.5);
+        assert_eq!(last.unwrap().dimensions(), (360, 640));
     }
 }

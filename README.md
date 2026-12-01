@@ -43,9 +43,10 @@ carátula.
   el ánimo, al azar o en orden.
 - 🎨 **Colores de la carátula** en todo: pétalos, velas, fuegos, medusas.
 - 🎧 **Spotify, Apple Music o archivos** (mp3, flac, wav, ogg, m4a).
-- 📸 **Para compartir**: postal PNG, GIF, GIF vertical con título para historias y fondo
-  de pantalla 4K (`w`). Con las letras encendidas, la línea que suena va de subtítulo.
-- 🎁 **Wrapped**: tu semana, tu mes o todo en un GIF vertical con tarjetas animadas.
+- 📸 **Para compartir**: postal PNG, GIF, historia vertical en video MP4 con el sonido que
+  estaba sonando (con ffmpeg) y fondo de pantalla 4K (`w`). Con las letras encendidas, la
+  línea que suena va de subtítulo.
+- 🎁 **Wrapped**: tu semana, tu mes o todo en un video vertical con tarjetas animadas.
 - 🎤 **Letras sincronizadas** (opcional) que se iluminan mientras se cantan, y un **modo
   karaoke** (`k`) con la línea en grande.
 - 🎬 **Cartelera de escenas** (`/`): todas en vivo, como al elegir una película, con
@@ -111,6 +112,10 @@ Necesitas macOS, [Rust](https://rustup.rs) 1.89 o superior y una terminal con co
 Intel), Windows y Linux en [Releases](https://github.com/benyens/DiskTUI/releases).
 Descomprime y ejecuta `disktui`. En Mac, la primera vez que lo abras desde una descarga,
 quítale la marca de cuarentena: `xattr -d com.apple.quarantine disktui`.
+
+**Opcional, para los videos:** [ffmpeg](https://ffmpeg.org) (`brew install ffmpeg` en Mac,
+`winget install Gyan.FFmpeg` en Windows). Con él, la historia (`v`) y el wrapped salen en
+MP4 de 1080×1920; sin él, en GIF.
 
 Con Homebrew:
 
@@ -230,7 +235,7 @@ También se puede saltar el menú desde la línea de comandos:
 | `e` | Cambiar de escena: automática, jardín, sistema solar, océano, ciudad, fogata, tren, fondo del mar, fuegos artificiales, cerezos, cuarto lofi, aurora boreal, mariposas, ruta costera, bosque, concierto, callejón, estanque, tormenta, pueblo nevado, globos, portada, synthwave, linternas, ventana con lluvia, hiperespacio, feria, desierto, espectro |
 | `←` / `→` | Retroceder / adelantar 10 segundos (archivo, Spotify, Apple Music) |
 | `g` | Grabar un GIF de 8 segundos en `~/Pictures/DiskTUI` (`g` otra vez lo corta antes) |
-| `v` | Grabar un GIF vertical (9:16) con carátula y título, para historias |
+| `v` | Grabar una historia vertical (9:16) con carátula y título: MP4 con sonido si tienes ffmpeg; si no, GIF |
 | `c` | Mostrar u ocultar la carátula |
 | `t` | Encender o apagar la tarjeta con el título de cada canción |
 | `l` | Encender o apagar las letras sincronizadas |
@@ -591,8 +596,9 @@ el día con más música. `p` lo guarda como imagen para compartir:
 
 <div align="center"><img src="docs/resumen.png" alt="Resumen del mes" width="60%"></div>
 
-**Wrapped.** En el resumen, `w` arma un GIF vertical (9:16) para historias: una tarjeta
-tras otra sobre escenas animadas, con las rayitas de las historias arriba. Cuántas
+**Wrapped.** En el resumen, `w` arma un video vertical (9:16) para historias: una tarjeta
+tras otra sobre escenas animadas, con las rayitas de las historias arriba (MP4 con ffmpeg,
+si no, GIF). Cuántas
 canciones (el número cuenta hacia arriba), tus artistas, tu ánimo, la más repetida con el
 tempo y la tonalidad, el día con más música y un cierre. Las tarjetas sin datos se saltan.
 
@@ -610,13 +616,20 @@ Todo queda en `~/Pictures/DiskTUI`:
 | --- | --- |
 | `s` | La escena del momento como PNG |
 | `g` | 8 segundos de la escena como GIF |
-| `v` | 8 segundos en vertical (9:16) con carátula, título y artista abajo, para historias |
+| `v` | 8 segundos en vertical (9:16) con carátula, título y artista abajo, para historias: MP4 con sonido |
 | `w` | Fondo de pantalla 4K: la escena que suena en 3840×2160, sin textos encima |
 | `p` en el herbario | Póster con todas las flores |
-| `w` en el resumen del herbario | Wrapped: GIF vertical con tus tarjetas de la semana, el mes o todo |
+| `w` en el resumen del herbario | Wrapped: video vertical con tus tarjetas de la semana, el mes o todo |
 
-Si la canción termina o sales a mitad de una grabación, el GIF se guarda igual con lo
-grabado hasta ahí.
+**Videos.** Con [ffmpeg](https://ffmpeg.org) instalado, la historia y el wrapped salen en
+MP4 de 1080×1920 (H.264), que es lo que piden Instagram y compañía: los GIF ahí no se
+animan. La historia va a 30 cuadros por segundo con el audio que estaba sonando, en
+estéreo, tomado de la misma fuente que analiza la escena (el archivo o la app); va 40 ms
+adelantado, que es lo que tarda la escena en reaccionar. El wrapped va sin sonido: la
+música se la pones en la app. Sin ffmpeg, los dos salen en GIF como siempre.
+
+Si la canción termina o sales a mitad de una grabación, se guarda igual con lo grabado
+hasta ahí.
 
 Con las letras encendidas, la postal y el GIF llevan de subtítulo la línea que sonaba,
 entre comillas, en una franja oscura abajo. En el GIF el subtítulo cambia con la canción.
@@ -1063,7 +1076,9 @@ flowchart LR
 | `src/desert.rs` | Escena desierto: vía láctea con ruido de valores, dunas y caravana |
 | `src/spectrum.rs` | Escena espectro: barras con tapitas, modo radial y osciloscopio |
 | `src/shortcuts.rs` | Panel de atajos (tecla `?`) |
-| `src/wrapped.rs` | Wrapped: el resumen como GIF vertical de tarjetas |
+| `src/wrapped.rs` | Wrapped: el resumen como video vertical de tarjetas |
+| `src/video.rs` | Videos MP4 con ffmpeg: cuadros por un tubo, después el audio |
+| `src/clip.rs` | Los últimos segundos de audio en estéreo, para los videos |
 | `src/gallery.rs` | Cartelera de escenas (tecla `/`) |
 | `src/filter.rs` | Filtros de imagen (tecla `i`), incluidos ASCII y Matrix |
 | `src/rhythm.rs` | Minijuego de ritmo (tecla `j`) y récords |
@@ -1139,7 +1154,9 @@ Lo que eso implica, para quien lo lea:
 - **Cartelera, filtros, minijuego y las escenas nuevas:** probados con tests y capturas en
   una terminal simulada, todavía sin uso real.
 - **Espectro, ASCII/Matrix, atajos, calibración, fondo 4K y wrapped:** igual, con tests y
-  capturas. La katakana de Matrix depende de que la fuente de la terminal la tenga (casi
+  capturas.
+- **Videos MP4:** probados con ffmpeg 6 en Linux (imagen, sonido, 1080×1920). El audio
+  desde Spotify todavía no se ha probado en un Mac. La katakana de Matrix depende de que la fuente de la terminal la tenga (casi
   todas la toman de otra fuente del sistema).
 
 ## Ideas

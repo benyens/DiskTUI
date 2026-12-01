@@ -53,7 +53,7 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("s", "postal PNG"),
             ("w", "fondo de pantalla 4K"),
             ("g", "GIF de 8 segundos"),
-            ("v", "GIF vertical para historias"),
+            ("v", "historia vertical (MP4 con sonido)"),
             ("j", "minijuego de ritmo (c calibra)"),
             ("m", "volver al menú"),
             ("q", "salir"),

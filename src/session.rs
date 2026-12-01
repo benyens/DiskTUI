@@ -33,6 +33,10 @@ pub struct Tick {
 pub trait Session {
     /// Se llama una vez por cuadro.
     fn tick(&mut self, dt: f32) -> Tick;
+    /// Lo último que sonó, en estéreo, si la fuente lo entrega (para los videos con sonido).
+    fn clip(&self) -> Option<std::sync::Arc<crate::clip::ClipRing>> {
+        None
+    }
     fn track(&self) -> &TrackInfo;
     fn position(&self) -> Duration;
     fn playing(&self) -> bool;

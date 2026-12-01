@@ -250,12 +250,16 @@ where
     let stream = device.build_input_stream(
         config.config(),
         move |data: &[T], _: &cpal::InputCallbackInfo| {
-            // Mezcla a mono: promedio de los canales de cada cuadro.
+            // Mezcla a mono: promedio de los canales de cada cuadro. Y el cuadro en estéreo,
+            // para los videos con sonido.
             for frame in data.chunks_exact(channels) {
                 let sum: f32 = frame.iter().map(|s| f32::from_sample(*s)).sum();
                 let _ = producer.push(sum / channels as f32);
+                let left = f32::from_sample(frame[0]);
+                let right = if channels >= 2 { f32::from_sample(frame[1]) } else { left };
+                link.clip.push(left, right);
                 if channels >= 2 {
-                    pan.frame(f32::from_sample(frame[0]), f32::from_sample(frame[1]), &link);
+                    pan.frame(left, right, &link);
                 }
             }
         },

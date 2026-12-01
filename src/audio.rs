@@ -12,6 +12,7 @@ use rodio::source::SeekError;
 use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Sample, SampleRate, Source};
 
 use crate::analysis::{self, Bands, Link, PanMeter};
+use crate::clip::ClipRing;
 use crate::meta;
 use crate::palette::{Cover, Palette};
 use crate::session::{Session, Tick, TrackInfo, drain_bands};
@@ -31,6 +32,7 @@ pub struct Tap<S> {
     index: u16,
     acc: f32,
     first: f32,
+    second: f32,
     pan: PanMeter,
 }
 
@@ -38,7 +40,7 @@ impl<S: Source> Tap<S> {
     pub fn new(inner: S, out: rtrb::Producer<f32>, link: Link) -> Self {
         let channels = inner.channels().get();
         link.sample_rate.store(inner.sample_rate().get(), Ordering::Relaxed);
-        Tap { inner, out, link, channels, index: 0, acc: 0.0, first: 0.0, pan: PanMeter::default() }
+        Tap { inner, out, link, channels, index: 0, acc: 0.0, first: 0.0, second: 0.0, pan: PanMeter::default() }
     }
 }
 
@@ -53,12 +55,16 @@ impl<S: Source> Iterator for Tap<S> {
             self.first = s;
         } else if self.index == 1 {
             // Estéreo: canal 0 es izquierda, canal 1 es derecha.
+            self.second = s;
             self.pan.frame(self.first, s, &self.link);
         }
         self.index += 1;
         if self.index >= self.channels {
             // Fin del cuadro: promedia los canales. Si el ring está lleno, se descarta.
             let _ = self.out.push(self.acc / self.channels as f32);
+            // Y guarda el cuadro en estéreo para los videos con sonido.
+            let right = if self.channels >= 2 { self.second } else { self.first };
+            self.link.clip.push(self.first, right);
             self.acc = 0.0;
             self.index = 0;
             // El formato puede cambiar a mitad de archivo; se vuelve a leer en cada cuadro.
@@ -105,6 +111,8 @@ pub struct FileSession {
     map_rx: Receiver<SongMap>,
     map: Option<SongMap>,
     last_pos: f32,
+    /// Lo último que sonó, en estéreo (para los videos con sonido).
+    clip: Arc<ClipRing>,
 }
 
 impl FileSession {
@@ -127,6 +135,7 @@ impl FileSession {
 
         let (producer, consumer) = rtrb::RingBuffer::new(RING_CAPACITY);
         let link = Link::new(44_100);
+        let clip = link.clip.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         analysis::spawn(consumer, link.clone(), tx, stop.clone());
@@ -155,11 +164,16 @@ impl FileSession {
             map_rx,
             map: None,
             last_pos: 0.0,
+            clip,
         })
     }
 }
 
 impl Session for FileSession {
+    fn clip(&self) -> Option<Arc<ClipRing>> {
+        Some(self.clip.clone())
+    }
+
     fn tick(&mut self, _dt: f32) -> Tick {
         let mut bands = drain_bands(&self.rx, &mut self.last);
         if let Ok(map) = self.map_rx.try_recv() {
@@ -233,6 +247,30 @@ mod tests {
     use super::*;
     use crate::analysis::{ANALYSIS_HZ, Analyzer};
     use rodio::source::SineWave;
+
+    #[test]
+    fn tap_keeps_the_stereo_frames_for_videos() {
+        use std::num::NonZero;
+        let (producer, _consumer) = rtrb::RingBuffer::new(RING_CAPACITY);
+        let link = Link::new(0);
+        let clip = link.clip.clone();
+        // Izquierda sube, derecha baja: se ve si los canales quedan en su lugar.
+        let data: Vec<f32> = (0..1000).flat_map(|i| [i as f32 / 1000.0, -(i as f32) / 1000.0]).collect();
+        let source = rodio::buffer::SamplesBuffer::new(NonZero::new(2).unwrap(), NonZero::new(44_100).unwrap(), data);
+        let start = clip.written();
+        let _: Vec<f32> = Tap::new(source, producer, link).collect();
+        let frames = clip.copy(start, clip.written()).unwrap();
+        assert_eq!(frames.len(), 1000);
+        assert_eq!(frames[10], [0.01, -0.01]);
+        assert_eq!(clip.sample_rate(), 44_100);
+        // Mono: el mismo valor a los dos lados.
+        let (producer, _consumer) = rtrb::RingBuffer::new(RING_CAPACITY);
+        let link = Link::new(0);
+        let clip = link.clip.clone();
+        let _: Vec<f32> = Tap::new(SineWave::new(440.0).take_duration(Duration::from_millis(10)), producer, link).collect();
+        let frames = clip.copy(0, clip.written()).unwrap();
+        assert!(!frames.is_empty() && frames.iter().all(|[l, r]| l == r));
+    }
 
     #[test]
     fn tap_passes_audio_through_and_copies_mono() {

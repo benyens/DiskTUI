@@ -7,6 +7,7 @@ mod aurora;
 mod campfire;
 mod canvas;
 mod city;
+mod clip;
 mod capture;
 mod color;
 mod cosmos;
@@ -26,6 +27,7 @@ mod coast;
 mod spectrum;
 mod desert;
 mod fair;
+mod video;
 mod warp;
 mod window;
 mod wrapped;
@@ -158,7 +160,8 @@ TECLAS
   x          sacar de tu lista la escena que se ve (o agregarla)
   E          fijar la escena que se ve para esta canción (o soltarla)
   g          grabar un GIF de 8 segundos en ~/Pictures/DiskTUI
-  v          grabar un GIF vertical (9:16) con carátula y título, para historias
+  v          historia vertical (9:16) con carátula y título: MP4 con sonido si tienes
+             ffmpeg instalado; si no, GIF
   d          panel de detalles: qué entendió de la canción, la fuente de audio,
              los avisos completos y cómo corregir el ánimo
   c          mostrar u ocultar la carátula
@@ -939,11 +942,18 @@ fn run(
                     }
                     KeyCode::Char('v') => {
                         let text = if recording.is_some() || gif_job.is_some() {
-                            "ya hay un GIF en curso".to_string()
+                            "ya hay una grabación en curso".to_string()
                         } else {
                             let caption = postcard::Caption::new(cover.as_ref(), &palette);
-                            recording = Some(postcard::Recording::vertical(&current.artist, &current.title, caption));
-                            format!("● grabando GIF vertical ({:.0} s) · g para cortar antes", postcard::GIF_SECONDS)
+                            let rec = postcard::Recording::vertical(&current.artist, &current.title, caption, session.clip());
+                            let text = if rec.is_video() {
+                                let sound = if session.clip().is_some() { "con sonido" } else { "sin sonido" };
+                                format!("● grabando video vertical {sound} ({:.0} s) · g para cortar antes", postcard::GIF_SECONDS)
+                            } else {
+                                format!("● grabando GIF vertical ({:.0} s) · instala ffmpeg para MP4 con sonido", postcard::GIF_SECONDS)
+                            };
+                            recording = Some(rec);
+                            text
                         };
                         notice = Some((text, Instant::now()));
                     }
@@ -1279,8 +1289,9 @@ fn run(
         if let Some(result) = gif_job.as_ref().and_then(|job| job.try_recv().ok()) {
             gif_job = None;
             let text = match result {
+                Ok(path) if path.extension().is_some_and(|e| e == "mp4") => format!("video guardado en {}", paths::pictures_label()),
                 Ok(_) => format!("GIF guardado en {}", paths::pictures_label()),
-                Err(e) => format!("no se pudo guardar el GIF: {e:#}"),
+                Err(e) => format!("no se pudo guardar la grabación: {e:#}"),
             };
             notice = Some((text, Instant::now()));
         }
@@ -1407,9 +1418,8 @@ fn worth_collecting(track: &session::TrackInfo, listened: f32) -> bool {
 }
 
 /// Simula el demo hasta `secs` y devuelve un cuadro como texto con colores ANSI.
-/// Al salir con un GIF a medias: lo grabado hasta ahí se guarda igual, y se espera a que
-/// termine de escribirse.
-/// Al salir, espera lo que se está guardando (GIF, fondo de pantalla) para no dejarlo a medias.
+/// Al salir con una grabación a medias, lo grabado hasta ahí se guarda igual; y se espera a
+/// que termine de escribirse todo lo que se está guardando (GIF, video, fondo de pantalla).
 fn finish_gif(recording: Option<postcard::Recording>, job: impl Iterator<Item = std::sync::mpsc::Receiver<Result<std::path::PathBuf>>>) {
     for job in recording.map(postcard::Recording::finish).into_iter().chain(job) {
         let _ = job.recv();

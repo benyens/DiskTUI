@@ -79,11 +79,20 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      # Las notas de cada versión van en docs/notas/<versión>.md; si no hay, una línea.
+      - name: Notas
+        shell: bash
+        run: |
+          notes="docs/notas/${{ github.ref_name }}.md"
+          [ -f "$notes" ] || echo "DiskTUI ${{ github.ref_name }}." > "$notes"
+          echo "NOTES=$notes" >> "$GITHUB_ENV"
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          body_path: ${{ env.NOTES }}
           generate_release_notes: true

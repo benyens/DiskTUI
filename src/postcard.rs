@@ -1,11 +1,12 @@
 //! Postal: guarda la escena actual como imagen PNG, o unos segundos de ella como GIF.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use anyhow::{Context, Result, anyhow};
 
 use crate::canvas::Canvas;
+use crate::clip::ClipRing;
 use crate::color::Rgb;
 use crate::palette::{Cover, Palette};
 use crate::text;
@@ -145,38 +146,95 @@ impl Caption {
     }
 }
 
-/// Grabación en curso: junta cuadros de la escena para armar un GIF.
+/// Grabación en curso: junta cuadros de la escena para armar un GIF o, la vertical con
+/// ffmpeg instalado, un video MP4 con el audio que sonaba.
 pub struct Recording {
-    frames: Vec<image::RgbaImage>,
+    sink: Sink,
     clock: f32,
     artist: String,
     title: String,
-    /// GIF vertical: franja con el título bajo la escena.
+    /// Vertical: franja con el título bajo la escena.
     caption: Option<Caption>,
 }
+
+enum Sink {
+    Gif(Vec<image::RgbaImage>),
+    Video {
+        encoder: crate::video::Encoder,
+        frames: usize,
+        /// De dónde sale el audio y desde qué cuadro del anillo.
+        audio: Option<(Arc<ClipRing>, u64)>,
+    },
+}
+
+/// Cuánto se adelanta el audio respecto de la imagen: la escena reacciona un poco después
+/// de que el sonido llega (lo que tarda el análisis).
+const AUDIO_LEAD: f32 = 0.04;
 
 impl Recording {
     pub fn new(artist: &str, title: &str) -> Self {
         // El primer cuadro se toma de inmediato.
-        Recording { frames: Vec::new(), clock: 1.0 / GIF_FPS, artist: artist.into(), title: title.into(), caption: None }
+        Recording { sink: Sink::Gif(Vec::new()), clock: 1.0 / GIF_FPS, artist: artist.into(), title: title.into(), caption: None }
     }
 
-    /// GIF vertical (9:16) con carátula, título y artista abajo. La escena se dibuja en un
-    /// lienzo de [`VERTICAL`] celdas.
-    pub fn vertical(artist: &str, title: &str, caption: Caption) -> Self {
-        Recording { caption: Some(caption), ..Recording::new(artist, title) }
+    /// Vertical (9:16) con carátula, título y artista abajo. La escena se dibuja en un
+    /// lienzo de [`VERTICAL`] celdas. Con ffmpeg sale en MP4 con el sonido de `clip`; sin
+    /// ffmpeg, en GIF.
+    pub fn vertical(artist: &str, title: &str, caption: Caption, clip: Option<Arc<ClipRing>>) -> Self {
+        Self::vertical_with(artist, title, caption, clip, crate::video::ffmpeg())
+    }
+
+    fn vertical_with(artist: &str, title: &str, caption: Caption, clip: Option<Arc<ClipRing>>, ffmpeg: Option<&crate::video::Tool>) -> Self {
+        let size = ((VERTICAL.0 * 8) as u32, (VERTICAL.1 * 16) as u32 + CAPTION_HEIGHT);
+        let video = ffmpeg.and_then(|tool| crate::video::Encoder::start(tool, size, crate::video::FPS, crate::video::STORY).ok());
+        let mut rec = Recording { caption: Some(caption), ..Recording::new(artist, title) };
+        if let Some(encoder) = video {
+            let audio = clip.map(|clip| {
+                let lead = (AUDIO_LEAD * clip.sample_rate() as f32) as u64;
+                let start = clip.written().saturating_sub(lead);
+                (clip, start)
+            });
+            rec.sink = Sink::Video { encoder, frames: 0, audio };
+            rec.clock = 1.0 / crate::video::FPS;
+        }
+        rec
     }
 
     pub fn is_vertical(&self) -> bool {
         self.caption.is_some()
     }
 
+    /// Sale en video (MP4), no en GIF.
+    pub fn is_video(&self) -> bool {
+        matches!(self.sink, Sink::Video { .. })
+    }
+
+    fn fps(&self) -> f32 {
+        if self.is_video() { crate::video::FPS } else { GIF_FPS }
+    }
+
+    fn taken(&self) -> usize {
+        match &self.sink {
+            Sink::Gif(frames) => frames.len(),
+            Sink::Video { frames, .. } => *frames,
+        }
+    }
+
     /// Toma un cuadro si ya toca. Devuelve `true` cuando la grabación está completa.
     /// `quote`: la línea de la letra que suena, que va de subtítulo.
     pub fn capture(&mut self, canvas: &Canvas, dt: f32, quote: Option<&str>) -> bool {
+        let period = 1.0 / self.fps();
+        let total = (GIF_SECONDS * self.fps()) as usize;
         self.clock += dt;
-        if self.clock >= 1.0 / GIF_FPS {
-            self.clock -= 1.0 / GIF_FPS;
+        // Si la pantalla va más lenta que el video, el cuadro se repite: así el video dura
+        // lo que de verdad pasó y el audio calza.
+        let mut due = 0;
+        while self.clock >= period {
+            self.clock -= period;
+            due += 1;
+        }
+        let due = due.min(total.saturating_sub(self.taken()));
+        if due > 0 {
             let mut full = canvas.to_image();
             if let Some(q) = quote {
                 subtitle(&mut full, q);
@@ -184,30 +242,71 @@ impl Recording {
             if let Some(caption) = &self.caption {
                 full = caption.compose(&full, &self.artist, &self.title);
             }
-            // Todos los cuadros deben medir lo mismo: si la ventana cambió, se corta ahí.
-            let (w, h) = if full.width() > GIF_MAX_WIDTH { (full.width() / 2, full.height() / 2) } else { full.dimensions() };
-            if self.frames.first().is_some_and(|first| first.dimensions() != (w, h)) {
-                return true;
+            match &mut self.sink {
+                Sink::Gif(frames) => {
+                    // Todos los cuadros deben medir lo mismo: si la ventana cambió, se corta ahí.
+                    let (w, h) = if full.width() > GIF_MAX_WIDTH { (full.width() / 2, full.height() / 2) } else { full.dimensions() };
+                    if frames.first().is_some_and(|first| first.dimensions() != (w, h)) {
+                        return true;
+                    }
+                    let small = if (w, h) == full.dimensions() { full } else { image::imageops::resize(&full, w, h, image::imageops::FilterType::Triangle) };
+                    let frame = image::DynamicImage::ImageRgb8(small).into_rgba8();
+                    for _ in 1..due {
+                        frames.push(frame.clone());
+                    }
+                    frames.push(frame);
+                }
+                Sink::Video { encoder, frames, .. } => {
+                    for _ in 0..due {
+                        encoder.frame(&full);
+                    }
+                    *frames += due;
+                }
             }
-            let small = if (w, h) == full.dimensions() { full } else { image::imageops::resize(&full, w, h, image::imageops::FilterType::Triangle) };
-            self.frames.push(image::DynamicImage::ImageRgb8(small).into_rgba8());
         }
-        self.frames.len() as f32 >= GIF_SECONDS * GIF_FPS
+        self.taken() >= total
     }
 
     /// Codifica y guarda en segundo plano; el resultado llega por el canal.
     pub fn finish(self) -> mpsc::Receiver<Result<PathBuf>> {
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let name = if self.caption.is_some() { format!("{} (vertical)", self.title) } else { self.title.clone() };
-            let result = target(&self.artist, &name, "gif").and_then(|path| {
-                encode_gif(self.frames, &path)?;
-                Ok(path)
-            });
-            let _ = tx.send(result);
-        });
+        let name = if self.caption.is_some() { format!("{} (vertical)", self.title) } else { self.title.clone() };
+        match self.sink {
+            Sink::Gif(frames) => {
+                let artist = self.artist;
+                std::thread::spawn(move || {
+                    let result = target(&artist, &name, "gif").and_then(|path| {
+                        encode_gif(frames, &path)?;
+                        Ok(path)
+                    });
+                    let _ = tx.send(result);
+                });
+            }
+            Sink::Video { encoder, frames, audio } => {
+                // El audio se copia ya, antes de que el anillo lo pise.
+                let audio = take_audio(audio, frames);
+                let artist = self.artist;
+                std::thread::spawn(move || {
+                    let result = target(&artist, &name, "mp4").and_then(|path| {
+                        encoder.finish(audio, &path)?;
+                        Ok(path)
+                    });
+                    let _ = tx.send(result);
+                });
+            }
+        }
         rx
     }
+}
+
+/// El audio que sonó mientras se grababan `frames` cuadros de video: desde la marca del
+/// anillo, lo que dura el video.
+fn take_audio(audio: Option<(Arc<ClipRing>, u64)>, frames: usize) -> Option<(Vec<[f32; 2]>, u32)> {
+    let (clip, start) = audio?;
+    let rate = clip.sample_rate();
+    let seconds = frames as f32 / crate::video::FPS;
+    let end = start + (seconds * rate as f32) as u64;
+    clip.copy(start, end).map(|samples| (samples, rate))
 }
 
 fn encode_gif(frames: Vec<image::RgbaImage>, path: &Path) -> Result<()> {
@@ -276,13 +375,14 @@ mod tests {
             steps += 1;
             assert!(steps < 2000, "la grabación no termina");
         }
-        assert_eq!(recording.frames.len(), (GIF_SECONDS * GIF_FPS) as usize);
+        let Sink::Gif(mut frames) = recording.sink else { panic!("sin ffmpeg es GIF") };
+        assert_eq!(frames.len(), (GIF_SECONDS * GIF_FPS) as usize);
         // Dura lo que dice: a 60 cuadros por segundo, unos 8 segundos.
         assert!((steps as f32 / 60.0 - GIF_SECONDS).abs() < 0.5, "{steps} pasos");
 
         let path = std::env::temp_dir().join(format!("disktui-test-{}.gif", std::process::id()));
-        recording.frames.truncate(5);
-        encode_gif(recording.frames, &path).expect("codificar");
+        frames.truncate(5);
+        encode_gif(frames, &path).expect("codificar");
         let bytes = std::fs::read(&path).expect("leer");
         let _ = std::fs::remove_file(&path);
         assert!(bytes.starts_with(b"GIF89a"));
@@ -296,16 +396,70 @@ mod tests {
         let mut recording = Recording::new("", "x");
         assert!(!recording.capture(&Canvas::new(20, 6), 0.2, None));
         assert!(recording.capture(&Canvas::new(30, 6), 0.2, None));
-        assert_eq!(recording.frames.len(), 1);
+        let Sink::Gif(frames) = &recording.sink else { panic!() };
+        assert!(!frames.is_empty() && frames.iter().all(|f| f.width() == frames[0].width()));
+    }
+
+    #[test]
+    fn a_slow_screen_repeats_frames_to_keep_real_time() {
+        // A 4 cuadros por segundo de pantalla, el GIF (10 por segundo) igual dura 8 s.
+        let mut recording = Recording::new("", "x");
+        let canvas = Canvas::new(8, 4);
+        let mut steps = 0;
+        while !recording.capture(&canvas, 0.25, None) {
+            steps += 1;
+        }
+        assert!((steps as f32 * 0.25 - GIF_SECONDS).abs() <= 0.5, "{steps}");
+        assert_eq!(recording.taken(), (GIF_SECONDS * GIF_FPS) as usize);
+    }
+
+    #[test]
+    fn the_audio_is_what_sounded_while_recording() {
+        use std::sync::atomic::AtomicU32;
+        let clip = Arc::new(ClipRing::new(Arc::new(AtomicU32::new(1000))));
+        for i in 0..500 {
+            clip.push(i as f32, 0.0);
+        }
+        let start = clip.written();
+        for i in 500..12_000 {
+            clip.push(i as f32, 0.0);
+        }
+        // 2 s de video a 30 cuadros: 2000 cuadros de audio a 1 kHz, desde la marca.
+        let (samples, rate) = take_audio(Some((clip, start)), 60).unwrap();
+        assert_eq!(rate, 1000);
+        assert_eq!(samples.len(), 2000);
+        assert_eq!(samples[0][0], 500.0);
+        assert!(take_audio(None, 60).is_none());
+    }
+
+    /// Con ffmpeg: la vertical sale en video, a 30 cuadros por segundo, y toma el audio
+    /// desde un poco antes de empezar (lo que tarda la escena en reaccionar).
+    #[test]
+    fn with_ffmpeg_the_vertical_is_a_video_with_sound() {
+        use std::sync::atomic::AtomicU32;
+        let Some(tool) = crate::video::ffmpeg() else { return };
+        let clip = Arc::new(ClipRing::new(Arc::new(AtomicU32::new(48_000))));
+        for _ in 0..48_000 {
+            clip.push(0.1, 0.1);
+        }
+        let mut recording = Recording::vertical_with("Banda", "Tema", Caption::new(None, &Palette::default()), Some(clip.clone()), Some(tool));
+        assert!(recording.is_video());
+        let Sink::Video { audio: Some((_, start)), .. } = &recording.sink else { panic!() };
+        assert_eq!(*start, 48_000 - (AUDIO_LEAD * 48_000.0) as u64);
+        let canvas = Canvas::new(VERTICAL.0, VERTICAL.1);
+        // El primer cuadro va de inmediato; después, medio segundo a 30 por segundo.
+        recording.capture(&canvas, 0.5, None);
+        assert_eq!(recording.taken(), 16);
     }
 
     #[test]
     fn vertical_gif_is_nine_by_sixteen_with_the_caption() {
         let mut canvas = Canvas::new(VERTICAL.0, VERTICAL.1);
         canvas.clear(|_, _| Rgb(0.2, 0.3, 0.5));
-        let mut recording = Recording::vertical("Banda", "Una canción", Caption::new(None, &Palette::default()));
-        recording.capture(&canvas, 1.0, None);
-        let frame = &recording.frames[0];
+        let mut recording = Recording::vertical_with("Banda", "Una canción", Caption::new(None, &Palette::default()), None, None);
+        recording.capture(&canvas, 0.05, None);
+        let Sink::Gif(frames) = &recording.sink else { panic!() };
+        let frame = &frames[0];
         assert_eq!(frame.width() * 16, frame.height() * 9, "{}x{}", frame.width(), frame.height());
         // La franja de abajo no es la escena: tiene el fondo del pie y texto.
         let caption_row: Vec<_> = (0..frame.width()).map(|x| frame.get_pixel(x, frame.height() - 90)).collect();

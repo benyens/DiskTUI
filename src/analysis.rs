@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 
+use crate::clip::ClipRing;
 use crate::features::{Listener, Song};
 
 pub const FFT_SIZE: usize = 2048;
@@ -89,12 +90,16 @@ pub struct Link {
     pub pan: Arc<AtomicU32>,
     /// Canción nueva: el análisis debe olvidar tempo, tonalidad y ánimo.
     pub reset: Arc<AtomicBool>,
+    /// Los últimos segundos de audio en estéreo, para los videos con sonido.
+    pub clip: Arc<ClipRing>,
 }
 
 impl Link {
     pub fn new(sample_rate: u32) -> Self {
+        let sample_rate = Arc::new(AtomicU32::new(sample_rate));
         Link {
-            sample_rate: Arc::new(AtomicU32::new(sample_rate)),
+            clip: Arc::new(ClipRing::new(sample_rate.clone())),
+            sample_rate,
             pan: Arc::new(AtomicU32::new(0f32.to_bits())),
             reset: Arc::new(AtomicBool::new(false)),
         }

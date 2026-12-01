@@ -3,13 +3,16 @@
 #
 #   git tag v0.2.0 && git push origin v0.2.0
 #
-# También se puede lanzar a mano desde la pestaña Actions: compila y deja los archivos en
-# la ejecución, sin publicar nada.
+# También se puede lanzar a mano desde la pestaña Actions, y corre solo cuando cambia este
+# archivo en main: en esos casos compila y deja los archivos en la ejecución, sin publicar.
 name: Versión
 
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    # En main, solo si cambió este archivo (en las etiquetas no se miran las rutas).
+    paths: [".github/workflows/release.yml"]
   workflow_dispatch:
 
 permissions:

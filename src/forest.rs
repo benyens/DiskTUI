@@ -6,6 +6,10 @@
 //! copas, los golpes sueltan pétalos y el clímax hace florecer todo de una vez. De día entran
 //! rayos de luz entre las copas; de noche hay luciérnagas. Cada canción trae un bosque
 //! distinto.
+//!
+//! Dibujado como pixel art (método pixelcore): cielo en franjas, capas con neblina, copas
+//! con la luz del sol (o de la luna) en cuatro escalones y textura de hojas en grupos de
+//! 2 px, flores de tres px, troncos en dos tonos y pasto en trazos cortos.
 
 use std::f32::consts::TAU;
 
@@ -73,6 +77,11 @@ fn hash(a: u32, b: u32) -> f32 {
     (h ^ (h >> 13)) as f32 / u32::MAX as f32
 }
 
+/// Intensidades que siguen a la música, en escalones de 1/24.
+fn held(v: f32) -> f32 {
+    (v * 24.0).round() / 24.0
+}
+
 fn flower_color(species: u8, pal: &Palette) -> Rgb {
     match species {
         1 => Rgb(1.0, 0.68, 0.82),  // cerezo
@@ -88,6 +97,7 @@ impl Forest {
     pub fn new(seed: u64) -> Self {
         let mut scenery = Scenery::new(seed ^ 0xF0E5_7001);
         scenery.bare = true;
+        scenery.pixel = true;
         let mut forest = Forest {
             scenery,
             rng: Rng::new(seed ^ 0x0B05_C0E5),
@@ -202,59 +212,83 @@ impl Forest {
     }
 
     fn leaf_color(&self, layer: usize, pal: &Palette) -> Rgb {
-        let day = self.scenery.atmosphere().daylight;
+        let day = (self.scenery.atmosphere().daylight * 4.0).round() / 4.0;
         let base = [Rgb(0.13, 0.30, 0.30), Rgb(0.13, 0.42, 0.22), Rgb(0.20, 0.55, 0.18)][layer].mix(pal.leaf, 0.2);
         // El fondo se pierde en la bruma del cielo.
         let haze = [0.45, 0.18, 0.0][layer];
         base.mix(self.scenery.sky(0.9), haze).scale(0.30 + 0.70 * day.max(0.15))
     }
 
-    fn draw_tree(&self, canvas: &mut Canvas, t: &Tree, pal: &Palette) {
+    /// Un árbol: tronco en dos tonos (el lado de la luz, más claro) y copas de borde
+    /// irregular en grupos de 2 px, con la luz en cuatro escalones desde `light` (hacia
+    /// donde está el sol o la luna) y hojas más oscuras o más claras en grupos de 2×2. Las
+    /// flores son racimos de tres px en L, más mientras más florece.
+    fn draw_tree(&self, canvas: &mut Canvas, t: &Tree, pal: &Palette, light: (f32, f32)) {
         let (g, bloom) = self.growth(t);
         if g <= 0.01 {
             return;
         }
         let (w, h) = (canvas.w as f32, canvas.px_h() as f32);
-        let day = self.scenery.atmosphere().daylight;
+        let day = (self.scenery.atmosphere().daylight * 4.0).round() / 4.0;
         let size = t.height * h * (0.15 + 0.85 * g);
         let (bx, by) = (t.x * w, GROUND[t.layer] * h);
         let haze = [0.45, 0.18, 0.0][t.layer];
         let bark = Rgb(0.28, 0.18, 0.12).mix(self.scenery.sky(0.9), haze).scale(0.35 + 0.65 * day.max(0.2));
-        let sway = (self.sway + t.x * 7.0).sin() * (0.4 + self.bands.bass) * 0.025 * size;
-        // Tronco: se angosta hacia arriba y se inclina un poco.
+        // El vaivén avanza de a px entero.
+        let sway = ((self.sway + t.x * 7.0).sin() * (0.4 + held(self.bands.bass)) * 0.025 * size).round();
         let trunk_top = 0.62 * size;
         let base_w = (size * 0.06).max(1.0);
+        let lit_side = if light.0 < 0.0 { -1 } else { 1 };
         for k in 0..trunk_top as i32 {
             let v = k as f32 / trunk_top.max(1.0);
             let half = (base_w * (1.0 - 0.6 * v) / 2.0).max(0.5);
-            let x = bx + t.lean * size * v + sway * v * v;
+            let x = (bx + t.lean * size * v + sway * v * v).round();
             for dx in -(half.ceil() as i32)..=half.floor() as i32 {
-                canvas.solid(x as i32 + dx, by as i32 - k, bark.scale(if dx < 0 { 0.8 } else { 1.0 }));
+                let toward = dx.signum() == lit_side || half < 1.0;
+                canvas.solid(x as i32 + dx, by as i32 - k, bark.scale(if toward { 1.0 } else { 0.72 }));
             }
         }
-        // Copas: círculos con luz desde arriba a la izquierda y textura de hojas.
         let leaf = self.leaf_color(t.layer, pal);
+        let ramp = [leaf.scale(0.55), leaf.scale(0.78), leaf, leaf.add(Rgb(1.0, 0.95, 0.7), 0.12 * day + 0.04)];
         let flower = flower_color(t.species, pal).mix(self.scenery.sky(0.9), haze).scale(0.40 + 0.60 * day.max(0.25));
+        let petal_light = flower.mix(Rgb::WHITE, 0.3);
         for (i, &(dx, dy, r)) in t.blobs.iter().enumerate() {
-            let (cx, cy) = (bx + dx * size + t.lean * size * dy + sway * dy * 1.3, by - dy * size);
+            let (cx, cy) = ((bx + dx * size + t.lean * size * dy + sway * dy * 1.3).round(), (by - dy * size).round());
             let rad = r * size;
             if rad < 0.6 {
                 continue;
             }
-            for py in (cy - rad) as i32..=(cy + rad) as i32 {
-                for px in (cx - rad) as i32..=(cx + rad) as i32 {
+            let salt = self.seed ^ (i as u32 * 7919) ^ (t.x * 1e4) as u32;
+            for py in (cy - rad) as i32 - 1..=(cy + rad) as i32 + 1 {
+                for px in (cx - rad) as i32 - 1..=(cx + rad) as i32 + 1 {
                     let (ux, uy) = ((px as f32 + 0.5 - cx) / rad, (py as f32 + 0.5 - cy) / rad);
                     let d = ux * ux + uy * uy;
-                    // Borde irregular, como hojas sueltas.
-                    let n = hash(px as u32 ^ self.seed ^ (i as u32 * 7919), py as u32);
-                    if d > 1.0 - 0.25 * n {
+                    // Borde irregular en grupos de 2 px, como hojas sueltas.
+                    let clump = hash(px.div_euclid(2) as u32 ^ salt, py.div_euclid(2) as u32);
+                    if d > 1.0 - 0.22 * clump {
                         continue;
                     }
-                    let light = (0.75 - 0.35 * (ux + uy)).clamp(0.4, 1.2);
-                    let mut c = leaf.scale(light * (0.88 + 0.24 * n));
-                    // Flores sobre la copa: más mientras más florece.
-                    if bloom > 0.0 && n < 0.45 * bloom && d < 0.92 {
-                        c = flower.scale(0.85 + 0.3 * light);
+                    let s = ux * light.0 + uy * light.1;
+                    let mut step = [-0.35, 0.1, 0.55].iter().filter(|&&k| s > k).count();
+                    // Textura de hojas: grupos de 2×2 un escalón más oscuros o más claros.
+                    if (1..=2).contains(&step) {
+                        if clump < 0.18 {
+                            step -= 1;
+                        } else if clump > 0.88 {
+                            step += 1;
+                        }
+                    }
+                    let mut c = ramp[step];
+                    // Racimos de flores de tres px, uno por celda de 3×3 (si le toca).
+                    if bloom > 0.0 && d < 0.9 {
+                        let (gx, gy) = (px.div_euclid(3), py.div_euclid(3));
+                        let k = hash(gx as u32 ^ salt.rotate_left(7), gy as u32 ^ 0x5EED);
+                        if k < 0.5 * bloom {
+                            let (ox, oy) = (gx * 3 + (k * 7.0) as i32 % 2, gy * 3 + 1 + (k * 11.0) as i32 % 2);
+                            if (px, py) == (ox, oy) || (px, py) == (ox + 1, oy) || (px, py) == (ox, oy - 1) {
+                                c = if step == 3 { petal_light } else { flower.scale(0.75 + 0.12 * step as f32) };
+                            }
+                        }
                     }
                     canvas.solid(px, py, c);
                 }
@@ -262,51 +296,68 @@ impl Forest {
         }
     }
 
+    /// Lomas del fondo con bruma, el suelo medio y el del frente, cada uno más verde: tono
+    /// parejo con el borde de arriba encendido y matas en trazos de 2 px; las flores del suelo
+    /// (dos px de color sobre un tallo) van apareciendo con la canción.
     fn draw_ground(&self, canvas: &mut Canvas, pal: &Palette) {
         let (w, h) = (canvas.w as f32, canvas.px_h() as f32);
-        let day = self.scenery.atmosphere().daylight;
-        // Lomas del fondo con bruma, el suelo medio y el del frente, cada uno más verde.
+        let day = (self.scenery.atmosphere().daylight * 4.0).round() / 4.0;
         for (layer, &ground) in GROUND.iter().enumerate() {
             let c = self.leaf_color(layer, pal).scale(0.75);
-            // Cada capa llega hasta abajo: la siguiente la tapa, sin dejar rendijas.
+            let (rim, tuft) = (c.scale(1.18), c.scale(0.82));
             for x in 0..canvas.w as i32 {
                 let u = x as f32 / w;
                 let bump = 0.015 * ((u * 9.0 + layer as f32 * 2.0 + self.seed as f32 * 0.001).sin());
-                for y in (h * (ground + bump)) as i32..h as i32 {
-                    canvas.solid(x, y, c.scale(0.9 + 0.12 * hash(x as u32 ^ self.seed, y as u32)));
+                let top = (h * (ground + bump)).round() as i32;
+                for y in top..h as i32 {
+                    canvas.solid(x, y, if y == top { rim } else { c });
+                }
+                // Cada capa llega hasta abajo (la siguiente la tapa): matas solo en su franja.
+                if layer > 0 {
+                    let k = hash((x as u32 / 3) ^ self.seed, layer as u32);
+                    if k < 0.35 {
+                        let y = top + 2 + (k * 13.0) as i32 % 4;
+                        canvas.solid(x, y, tuft);
+                        canvas.solid(x, y - 1, tuft);
+                    }
                 }
             }
         }
-        // Flores del suelo: van apareciendo con la canción.
         let colors = [pal.petal, pal.accent, Rgb(1.0, 0.95, 0.85), Rgb(1.0, 0.82, 0.30), Rgb(0.75, 0.55, 1.0)];
-        let count = (w * h * (1.0 - GROUND[1]) * 0.08) as u32;
+        let count = (w * h * (1.0 - GROUND[1]) * 0.008) as u32;
+        let stem = self.leaf_color(2, pal).scale(0.6);
         for i in 0..count {
             if hash(i, self.seed) > smoothstep(0.05, 0.6, self.progress) {
                 continue;
             }
-            let x = hash(i, 1) * w;
-            let y = h * (GROUND[1] + 0.02 + hash(i, 2) * (0.98 - GROUND[1]));
+            let sway = ((self.sway + i as f32 * 0.3).sin() * held(self.bands.bass)).round();
+            let x = (hash(i, 1) * w + sway) as i32;
+            let y = (h * (GROUND[1] + 0.03 + hash(i, 2) * (0.96 - GROUND[1]))) as i32;
             let c = colors[(hash(i, 3) * 5.0) as usize % 5].scale(0.40 + 0.60 * day.max(0.25));
-            let sway = (self.sway + x * 0.3).sin() * self.bands.bass;
-            canvas.dot_over(((x + sway) * 2.0) as i32, (y * 2.0) as i32, c, 1.0);
+            canvas.solid(x, y + 1, stem);
+            canvas.solid(x, y, c);
+            canvas.solid(x + 1, y, c.scale(0.8));
         }
     }
 
-    /// Rayos de sol oblicuos entre los árboles, de día.
+    /// Rayos de sol oblicuos entre los árboles, de día: franjas en dos escalones que se
+    /// corren muy despacio, a saltos.
     fn draw_rays(&self, canvas: &mut Canvas) {
         let atm = self.scenery.atmosphere();
-        let k = atm.daylight * atm.sun * (1.0 - atm.rain) * 0.10;
+        let k = held(atm.daylight * atm.sun * (1.0 - atm.rain) * 0.10);
         if k < 0.005 {
             return;
         }
         let (w, h) = (canvas.w as f32, canvas.px_h() as f32);
+        let t = (self.time * 8.0).floor() / 8.0;
         for y in 0..(h * GROUND[2]) as i32 {
             for x in 0..canvas.w as i32 {
-                // Bandas diagonales que se mueven muy despacio.
-                let u = (x as f32 + y as f32 * 0.6) / w * 6.0 + self.time * 0.05;
+                let u = (x as f32 + y as f32 * 0.6) / w * 6.0 + t * 0.05;
                 let band = (u.sin() * 0.5 + 0.5).powi(8);
-                if band > 0.05 {
-                    canvas.paint(x, y, Rgb(1.0, 0.95, 0.75), k * band * (1.0 - y as f32 / h));
+                let a = k * band * (1.0 - y as f32 / h);
+                let a = (a / 0.03).floor() * 0.03;
+                if a > 0.0 {
+                    canvas.paint(x, y, Rgb(1.0, 0.95, 0.75), a);
                 }
             }
         }
@@ -319,32 +370,61 @@ impl Scene for Forest {
     }
 
     fn draw(&self, canvas: &mut Canvas, pal: &Palette) {
-        let horizon = (canvas.px_h() as f32 * GROUND[0]).floor().max(1.0);
-        let view = View { cx: canvas.w as f32 / 2.0, ground: horizon, scale: horizon.max(4.0), weight: 1.0 };
+        let (w, h) = (canvas.w as f32, canvas.px_h() as f32);
+        if w < 1.0 || h < 2.0 {
+            return;
+        }
+        let horizon = (h * GROUND[0]).floor().max(1.0);
+        let view = View { cx: w / 2.0, ground: horizon, scale: horizon.max(4.0), weight: 1.0 };
         let scenery = &self.scenery;
-        canvas.clear(|_, y| scenery.sky((y as f32 / horizon).min(1.0)).mix(pal.bg_bottom, 0.08));
+        let bands = 8.0;
+        canvas.clear(|x, y| {
+            let row = (y as f32 / horizon * bands).floor();
+            let seam = (1.4 * (x as f32 * 0.09 + row * 1.7).sin()).round();
+            let band = ((y as f32 + seam) / horizon * bands).floor().clamp(0.0, bands - 1.0);
+            scenery.sky((band + 0.5) / bands).mix(pal.bg_bottom, 0.08)
+        });
         self.scenery.draw_back(canvas, &view, pal);
+        let sky_rows = (horizon as usize).min(canvas.px_h()) * canvas.w;
+        for c in &mut canvas.pixels_mut()[..sky_rows] {
+            *c = c.posterize();
+        }
+        // La luz viene de donde está el sol (de día) o la luna, siempre desde arriba.
+        let atm = self.scenery.atmosphere();
+        let [sun, moon] = self.scenery.lights(canvas, &view);
+        let key = if atm.daylight > 0.5 { sun.0 } else { moon.0 };
+        let light = if key < w / 2.0 { (-0.6, -0.8) } else { (0.6, -0.8) };
         self.draw_ground(canvas, pal);
         for layer in 0..3 {
             for t in self.trees.iter().filter(|t| t.layer == layer) {
-                self.draw_tree(canvas, t, pal);
+                self.draw_tree(canvas, t, pal, light);
             }
         }
         self.draw_rays(canvas);
-        let (w, h) = (canvas.w as f32, canvas.px_h() as f32);
-        let day = self.scenery.atmosphere().daylight;
+        let day = (atm.daylight * 4.0).round() / 4.0;
+        // Pétalos que caen: un px; al girar, de canto, apenas se ven.
         for p in &self.petals {
             let c = flower_color(p.color, pal).scale(0.45 + 0.55 * day.max(0.3));
-            let (x, y) = ((p.x * w * 2.0) as i32, (p.y * h * 2.0) as i32);
-            canvas.dot_over(x, y, c, 1.0);
-            if p.spin.sin() > 0.0 {
-                canvas.dot_over(x + 1, y, c, 0.8);
+            let (x, y) = ((p.x * w).round() as i32, (p.y * h).round() as i32);
+            canvas.blend(x, y, c, if p.spin.sin() > 0.0 { 1.0 } else { 0.5 });
+        }
+        // Luciérnagas: un px encendido y un anillo, a saltos.
+        let blink = (self.time * 8.0).floor() / 8.0;
+        for fly in &self.flies {
+            let on = ((fly.phase + (blink - self.time) * 0.9).sin() * 0.5 + 0.5).powi(3);
+            let on = (on * 3.0).round() / 3.0;
+            if on <= 0.0 {
+                continue;
+            }
+            let (x, y) = ((fly.x * w).round() as i32, (fly.y * h).round() as i32);
+            canvas.glow(x, y, Rgb(0.85, 1.0, 0.45), 0.6 * on);
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                canvas.glow(x + dx, y + dy, Rgb(0.85, 1.0, 0.45), 0.15 * on);
             }
         }
-        for fly in &self.flies {
-            let on = (fly.phase.sin() * 0.5 + 0.5).powi(3);
-            let (x, y) = ((fly.x * w) as i32, (fly.y * h) as i32);
-            canvas.glow(x, y, Rgb(0.85, 1.0, 0.45), 0.6 * on);
+        // Todo a escalones fijos de color (la lluvia, en Braille, queda aparte).
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
         }
         self.scenery.draw_weather(canvas, &view);
     }

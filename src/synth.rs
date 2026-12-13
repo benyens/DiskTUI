@@ -9,6 +9,8 @@
 //! La cuadrícula es una perspectiva sencilla: para cada fila del piso, la distancia al
 //! suelo es `alto de la cámara × foco / filas bajo el horizonte`. Con esa distancia se ve
 //! si el píxel cae sobre una línea del suelo, sin dibujar líneas una por una.
+//!
+//! Con el pase de pixel art (método pixelcore): todo el cuadro a escalones fijos de color.
 
 use crate::analysis::Bands;
 use crate::canvas::Canvas;
@@ -335,6 +337,10 @@ impl Scene for Synth {
                     canvas.paint(x as i32, y as i32, Rgb(1.0, 0.95, 1.0), fade * (1.0 - k as f32 / 10.0));
                 }
             }
+        }
+        // Todo a escalones fijos de color (los glifos y el Braille quedan aparte).
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
         }
     }
 

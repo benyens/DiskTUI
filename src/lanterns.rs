@@ -5,6 +5,8 @@
 //! y cada linterna, con un temblor de agua. Sobre el lago también flotan farolitos. A
 //! medida que avanza la canción el cielo se llena; en el clímax se suelta una tanda grande.
 //! En la otra orilla titilan las luces de un pueblo.
+//!
+//! Con el pase de pixel art (método pixelcore): todo el cuadro a escalones fijos de color.
 
 use crate::analysis::Bands;
 use crate::canvas::Canvas;
@@ -319,6 +321,10 @@ impl Scene for Lanterns {
             // Recién soltadas aparecen de a poco; las muy lejanas se apagan.
             let alpha = smoothstep(0.0, 1.5, l.age) * smoothstep(0.03, 0.15, l.depth);
             self.draw_lantern(canvas, l.x * w, l.y * h, size, color, alpha);
+        }
+        // Todo a escalones fijos de color (los glifos y el Braille quedan aparte).
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
         }
     }
 

@@ -5,6 +5,8 @@
 //! a tirones, dejando un surco limpio en el empañado. El vidrio se empaña de a poco con la
 //! canción; un click lo limpia con un círculo que vuelve a empañarse. En el alféizar, una
 //! vela que tiembla con el volumen y una planta. En el clímax, un relámpago afuera.
+//!
+//! Con el pase de pixel art (método pixelcore): todo el cuadro a escalones fijos de color.
 
 use crate::analysis::Bands;
 use crate::canvas::Canvas;
@@ -334,6 +336,10 @@ impl Scene for Window {
                     canvas.paint(cx as i32 + dx, flame_y + dy, Rgb(1.0, 0.65, 0.3), 0.18 * (1.0 - d) * flicker);
                 }
             }
+        }
+        // Todo a escalones fijos de color (los glifos y el Braille quedan aparte).
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
         }
     }
 

@@ -9,6 +9,8 @@
 //! Cada estrella es un punto en 3D (x, y, distancia). En pantalla está en
 //! `centro + (x, y) / distancia × foco`: al acercarse se abre hacia los bordes. La raya va
 //! desde donde estaba hace un instante hasta donde está ahora.
+//!
+//! Con el pase de pixel art (método pixelcore): todo el cuadro a escalones fijos de color.
 
 use crate::analysis::Bands;
 use crate::canvas::Canvas;
@@ -233,6 +235,10 @@ impl Scene for Warp {
         let blink = if self.bands.beat_phase < 0.25 { 1.0 } else { 0.2 };
         canvas.solid((w * 0.22) as i32, (lights_y) as i32, Rgb(0.3, 1.0, 0.5).scale(blink));
         canvas.solid((w * 0.78) as i32, (lights_y) as i32, Rgb(0.3, 1.0, 0.5).scale(1.2 - blink));
+        // Todo a escalones fijos de color (los glifos y el Braille quedan aparte).
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
+        }
     }
 
     fn new_track(&mut self) {

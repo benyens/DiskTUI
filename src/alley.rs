@@ -5,6 +5,8 @@
 //! al fondo, la luz de la calle. El suelo mojado refleja todo y cada gota hace una onda. Los
 //! letreros titilan con los agudos y laten con el pulso; algunos están medio rotos. El
 //! clímax los enciende a todos de golpe; entre canciones, se corta la luz un momento.
+//!
+//! Con el pase de pixel art (método pixelcore): todo el cuadro a escalones fijos de color.
 
 use crate::analysis::Bands;
 use crate::canvas::Canvas;
@@ -513,6 +515,10 @@ impl Scene for Alley {
         }
         if self.climax > 0.05 {
             canvas.wash(Rgb(1.0, 0.4, 0.7), 0.06 * self.climax);
+        }
+        // Todo a escalones fijos de color (los glifos y el Braille quedan aparte).
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
         }
     }
 

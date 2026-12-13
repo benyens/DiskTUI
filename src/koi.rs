@@ -6,6 +6,8 @@
 //! velocidad de los peces, cada golpe fuerte hace una onda en el agua y en el clímax los
 //! peces se apuran todos. De noche el agua se oscurece y refleja la luna. Un click hace una
 //! onda y los peces van hacia ahí, como si les tiraran comida.
+//!
+//! Con el pase de pixel art (método pixelcore): todo el cuadro a escalones fijos de color.
 
 use std::f32::consts::{PI, TAU};
 
@@ -468,6 +470,10 @@ impl Scene for Pond {
                 let on = ((t * 1.3 + i as f32 * 2.1).sin() * 0.5 + 0.5).powi(3);
                 canvas.glow(x, y, Rgb(0.85, 1.0, 0.45), 0.7 * on * (1.0 - day / 0.4));
             }
+        }
+        // Todo a escalones fijos de color (los glifos y el Braille quedan aparte).
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
         }
     }
 

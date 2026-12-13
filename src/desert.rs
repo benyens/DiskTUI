@@ -9,6 +9,10 @@
 //!
 //! Las nubes de la vía láctea son "ruido de valores": una grilla de números al azar,
 //! interpolada suave entre sus puntos, en dos tamaños sumados.
+//!
+//! Dibujada como pixel art (método pixelcore): la vía láctea en grupos de 2×2 px y en
+//! escalones de luz, estrellas de un px (las fuertes en cruz), dunas en tres tonos por capa
+//! con la cresta encendida, y la luz de la carpa sobre la arena en escalones.
 
 use crate::analysis::Bands;
 use crate::canvas::Canvas;
@@ -170,16 +174,20 @@ impl Scene for Desert {
         let lit = [Rgb(0.08, 0.07, 0.10), Rgb(0.10, 0.08, 0.10), Rgb(0.09, 0.07, 0.07)];
         // Las crestas de las dunas, una vez por columna (no por píxel).
         let crests: Vec<[f32; 3]> = (0..=canvas.w).map(|x| std::array::from_fn(|layer| self.dune(layer, x as f32 / w, aspect) * h)).collect();
+        let bands = 6.0;
         canvas.clear(|x, y| {
             let (fx, fy) = (x as f32, y as f32);
-            let (u, v) = (fx / h, fy / h);
-            // Dunas: la primera capa que tape este píxel, de adelante hacia atrás.
+            // Dunas: la primera capa que tape este píxel, de adelante hacia atrás. Tres tonos:
+            // la ladera que mira a la luz, la del medio y la de sombra; la cresta, encendida.
             for layer in (0..3).rev() {
-                let crest = crests[x][layer];
+                let crest = crests[x][layer].round();
                 if fy >= crest {
-                    let next = crests[x + 1][layer];
-                    let facing = ((crest - next) * 2.0).clamp(-1.0, 1.0);
-                    let mut c = fills[layer].add(lit[layer], (facing * 0.5 + 0.5) * 0.9);
+                    // La luz y la sombra de cada ladera, en una franja bajo la cresta; más abajo,
+                    // el tono del medio.
+                    let facing = (crests[x][layer] - crests[x + 1][layer]) * 2.0;
+                    let near = fy - crest < (h * 0.045).max(2.0);
+                    let face = if !near { 0.45 } else if facing > 0.25 { 0.9 } else if facing < -0.25 { 0.15 } else { 0.45 };
+                    let mut c = fills[layer].add(lit[layer], face);
                     if fy - crest < 1.0 {
                         c = c.add(Rgb(0.25, 0.22, 0.28), 0.5);
                     }
@@ -190,25 +198,36 @@ impl Scene for Desert {
                     return c;
                 }
             }
+            // Cielo en franjas, con el resplandor tibio del horizonte en la última.
             let horizon = crests[x][0] / h;
-            let mut c = Rgb(0.01, 0.015, 0.04).mix(Rgb(0.06, 0.06, 0.12), smoothstep(0.0, horizon, v)).add(Rgb(0.18, 0.10, 0.06), 0.3 * smoothstep(horizon * 0.7, horizon, v));
-            let galaxy = self.milky_way(u, v, aspect, pal);
+            let row = (fy / (horizon * h) * bands).floor();
+            let seam = (1.4 * (fx * 0.08 + row * 2.3).sin()).round();
+            let band = (((fy + seam) / (horizon * h)) * bands).floor().clamp(0.0, bands - 1.0) / (bands - 1.0);
+            let mut c = Rgb(0.01, 0.015, 0.04).mix(Rgb(0.06, 0.06, 0.12), band).add(Rgb(0.18, 0.10, 0.06), 0.3 * smoothstep(0.7, 1.0, band));
+            // La vía láctea en grupos de 2×2 px.
+            let (cx, cy) = ((x / 2 * 2) as f32 + 1.0, (y / 2 * 2) as f32 + 1.0);
+            let galaxy = self.milky_way(cx / h, cy / h, aspect, pal);
             c = c.add(galaxy, 1.0);
-            // Estrellas: más tupidas dentro de la banda.
+            // Estrellas: más tupidas dentro de la banda; las más fuertes, de dos brillos.
             let density = 0.006 + 0.05 * (galaxy.0 * 2.0).min(1.0);
             let star = hash(x as u32 ^ self.seed, y as u32);
             if star < density {
-                let twinkle = 0.6 + 0.4 * hash(x as u32, slow.wrapping_add(y as u32 * 31));
-                c = c.add(Rgb(0.95, 0.95, 1.0), (0.25 + 0.6 * (1.0 - star / density)) * twinkle);
+                let twinkle = if hash(x as u32, slow.wrapping_add(y as u32 * 31)) < 0.2 { 0.6 } else { 1.0 };
+                c = c.add(Rgb(0.95, 0.95, 1.0), if star < density * 0.3 { 0.85 } else { 0.4 } * twinkle);
             }
             c
         });
-        // Estrellas fugaces.
+        // La vía láctea y el cielo a escalones fijos de color, antes de lo demás.
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
+        }
+        // Estrellas fugaces: cabeza y cola de px en tres tonos.
         for c in &self.comets {
-            let fade = (1.0 - c.age / 1.4).max(0.0);
-            for k in 0..12 {
+            let fade = ((1.0 - c.age / 1.4).max(0.0) * 3.0).ceil() / 3.0;
+            for k in (0..12).rev() {
                 let back = k as f32 * 0.010;
-                canvas.paint(((c.x - c.vx * back) * w) as i32, ((c.y - c.vy * back) * h) as i32, Rgb(1.0, 0.97, 0.9), fade * (1.0 - k as f32 / 12.0));
+                let tone = [1.0, 0.6, 0.3][(k * 3 / 12).min(2)];
+                canvas.paint(((c.x - c.vx * back) * w).round() as i32, ((c.y - c.vy * back) * h).round() as i32, Rgb(1.0, 0.97, 0.9), fade * tone);
             }
         }
         // La caravana por la cresta del medio: una persona adelante y los camellos detrás.
@@ -218,8 +237,8 @@ impl Scene for Desert {
         let spacing = (16 * k) as f32 / w;
         for i in 0..=CAMELS {
             let fx = (self.walk - i as f32 * spacing).rem_euclid(1.1) - 0.05;
-            let x = fx * w;
-            let crest = self.dune(1, fx.clamp(0.0, 1.0), aspect) * h;
+            let x = (fx * w).round();
+            let crest = (self.dune(1, fx.clamp(0.0, 1.0), aspect) * h).round();
             if i == 0 {
                 // La persona que guía: cabeza, túnica y un bastón.
                 let px = x as i32 + 6 * k;
@@ -252,25 +271,33 @@ impl Scene for Desert {
                 }
             }
         }
-        // Una carpa con luz adentro, en la duna de adelante.
-        let tx = w * 0.82;
-        let base = self.dune(2, 0.82, aspect) * h + 2.0;
-        let tall = (h * 0.07).max(3.0);
-        for dy in 0..tall as i32 {
-            let half = (dy as f32 / tall) * tall * 1.1;
-            for dx in -(half as i32)..=half as i32 {
-                let door = dx.abs() < (half * 0.25) as i32 && dy as f32 > tall * 0.45;
-                let c = if door { Rgb(1.0, 0.65, 0.3).scale(0.7 + 0.3 * self.bands.level.min(1.0)) } else { Rgb(0.20, 0.13, 0.10) };
-                canvas.solid(tx as i32 + dx, (base - tall) as i32 + dy, c);
-            }
-        }
+        // Una carpa con luz adentro, en la duna de adelante: el lado de la izquierda más
+        // claro, la puerta encendida, y su luz sobre la arena en dos escalones.
+        let tx = (w * 0.82).round();
+        let base = (self.dune(2, 0.82, aspect) * h + 2.0).round();
+        let tall = (h * 0.07).max(3.0).round();
+        let warm = ((0.7 + 0.3 * self.bands.level.min(1.0)) * 4.0).round() / 4.0;
         let reach = (tall * 1.6) as i32;
         for dy in -reach / 2..reach / 2 {
             for dx in -reach..reach {
                 let d = ((dx * dx) as f32 / (reach * reach) as f32 + (dy * dy * 4) as f32 / (reach * reach) as f32).sqrt();
                 if d < 1.0 {
-                    canvas.paint(tx as i32 + dx, base as i32 + dy, Rgb(1.0, 0.6, 0.3), 0.12 * (1.0 - d));
+                    canvas.paint(tx as i32 + dx, base as i32 + dy, Rgb(1.0, 0.6, 0.3), if d < 0.55 { 0.12 } else { 0.06 } * warm);
                 }
+            }
+        }
+        for dy in 0..tall as i32 {
+            let half = (dy as f32 / tall) * tall * 1.1;
+            for dx in -(half as i32)..=half as i32 {
+                let door = dx.abs() < (half * 0.25) as i32 && dy as f32 > tall * 0.45;
+                let c = if door {
+                    Rgb(1.0, 0.65, 0.3).scale(0.7 + 0.3 * warm)
+                } else if dx < 0 {
+                    Rgb(0.24, 0.16, 0.12)
+                } else {
+                    Rgb(0.15, 0.10, 0.08)
+                };
+                canvas.solid(tx as i32 + dx, (base - tall) as i32 + dy, c);
             }
         }
     }

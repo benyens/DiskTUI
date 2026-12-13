@@ -100,6 +100,9 @@ pub struct Scenery {
     /// Solo el cielo (océano, ciudad): sin cerros, flores ni bichos, y la lluvia cae hasta
     /// abajo.
     pub bare: bool,
+    /// Pixel art: la aurora en franjas de 3 px y las nubes macizas, en tres tonos, con borde
+    /// neto y moviéndose de a px entero. Lo prenden las escenas hechas con ese método.
+    pub pixel: bool,
     /// Nubes: (posición 0..1, altura 0..1, tamaño, forma).
     clouds: Vec<(f32, f32, f32, f32)>,
     /// Ráfaga de viento al cambiar de sección: 1 y decae.
@@ -132,6 +135,7 @@ impl Scenery {
             energy: SectionEnergy::default(),
             moment: Mood::Nostalgic,
             bare: false,
+            pixel: false,
             clouds: Vec::new(),
             gust: 0.0,
             flash: 0.0,
@@ -480,21 +484,22 @@ impl Scenery {
     /// la intensidad y estallan en los clímax.
     fn draw_aurora(&self, canvas: &mut Canvas, view: &View, pal: &Palette, k: f32) {
         let b = &self.bands;
-        let power = k * (0.010 + 0.10 * b.intensity * smoothstep(0.02, 0.2, self.age) + 0.20 * self.climax_pulse);
+        let power = self.held(k * (0.010 + 0.10 * b.intensity * smoothstep(0.02, 0.2, self.age) + 0.20 * self.climax_pulse));
         if power < 0.006 {
             return;
         }
-        let (w, sky, t) = (canvas.w, view.ground.max(1.0), self.time);
+        let (w, sky, t) = (canvas.w, view.ground.max(1.0), self.clock_time());
         for x in 0..w {
             let u = x as f32;
             // Dos cintas que ondulan; los medios les agregan un rizado rápido.
-            let ripple = (u * 0.5 + t * 3.0).sin() * 0.012 * b.mid;
+            let ripple = (u * 0.5 + t * 3.0).sin() * 0.012 * self.held(b.mid);
             let centers = [
                 0.20 + 0.09 * (u * 0.045 + t * 0.20).sin() + 0.04 * (u * 0.11 - t * 0.33).sin() + ripple,
                 0.38 + 0.07 * (u * 0.060 - t * 0.16).sin() + 0.03 * (u * 0.15 + t * 0.41).sin() - ripple,
             ];
-            // Rayas verticales que se desplazan: la textura de cortina.
-            let streak = 0.78 + 0.22 * (u * 0.9 + (u * 0.13 + t * 0.5).sin() * 3.0).sin();
+            // Rayas verticales que se desplazan: la textura de cortina. En pixel art, de 3 px.
+            let su = if self.pixel { (x / 3 * 3) as f32 } else { u };
+            let streak = 0.78 + 0.22 * (su * 0.9 + (su * 0.13 + t * 0.5).sin() * 3.0).sin();
             for y in 0..(sky * 0.75) as usize {
                 let v = y as f32 / sky;
                 let mut light = 0.0;
@@ -526,15 +531,16 @@ impl Scenery {
         let y = view.ground * (0.90 - 0.76 * height);
         let pulse = 1.0 + 0.05 * self.bands.level + 0.05 * self.kick_pulse;
         let r = (view.ground * 0.075 * (1.35 - 0.45 * height)).clamp(2.5, 14.0) * pulse;
+        let r = if self.pixel { r.round() } else { r };
         let color = Rgb(1.0, 0.58, 0.26).mix(Rgb(1.0, 0.95, 0.74), smoothstep(0.2, 0.7, height));
-        let power = amount * (0.30 + 0.20 * self.bands.level + 0.25 * self.climax_pulse);
+        let power = self.held(amount * (0.30 + 0.20 * self.bands.level + 0.25 * self.climax_pulse));
         let reach = r * 5.0;
         for py in (y - reach) as i32..=(y + reach) as i32 {
             for px in (x - reach) as i32..=(x + reach) as i32 {
                 let (dx, dy) = (px as f32 + 0.5 - x, py as f32 + 0.5 - y);
                 let d = (dx * dx + dy * dy).sqrt();
                 let theta = dy.atan2(dx);
-                let rays = 1.0 + 0.30 * (theta * 8.0 + self.time * 0.35).sin() * (0.5 + self.bands.level);
+                let rays = 1.0 + 0.30 * (theta * 8.0 + self.clock_time() * 0.35).sin() * self.held(0.5 + self.bands.level);
                 // Se apaga del todo antes del borde del cuadro que recorre, para que no se note.
                 let edge = (1.0 - d / reach).max(0.0);
                 let glow = power * (-(d - r).max(0.0) / (r * 1.3)).exp() * rays * edge * edge;
@@ -564,7 +570,7 @@ impl Scenery {
             for y in 0..(sky * 0.5) as i32 {
                 let fade = 1.0 - y as f32 / (sky * 0.5);
                 for x in 0..canvas.w as i32 {
-                    let lump = 0.75 + 0.25 * (x as f32 * 0.09 + self.time * 0.05 * (1.0 + 3.0 * self.atm.wind)).sin();
+                    let lump = 0.75 + 0.25 * (x as f32 * 0.09 + self.clock_time() * 0.05 * (1.0 + 3.0 * self.atm.wind)).sin();
                     canvas.paint(x, y, tone, 0.75 * overcast * fade * lump);
                 }
             }
@@ -573,6 +579,10 @@ impl Scenery {
         for (fx, fy, size, shape) in self.clouds.iter().take(shown) {
             let (cx, cy) = ((fx - 0.15) * w, fy * sky);
             let unit = (sky * 0.055 * size).max(1.5);
+            if self.pixel {
+                self.draw_pixel_cloud(canvas, (cx.round(), cy.round()), unit, *shape, tone, 0.85 * amount.min(1.0));
+                continue;
+            }
             // Tres o cuatro lóbulos por nube.
             for i in 0..4 {
                 let a = shape + i as f32 * 1.7;
@@ -589,6 +599,48 @@ impl Scenery {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// En pixel art, lo que se anima en el cielo avanza a saltos, 8 veces por segundo, como
+    /// los dibujos que se mueven "de a dos": así no titila de un cuadro al otro.
+    fn clock_time(&self) -> f32 {
+        if self.pixel { (self.time * 8.0).floor() / 8.0 } else { self.time }
+    }
+
+    /// En pixel art, las intensidades que siguen a la música van en escalones de 1/24: un
+    /// cambio chico no mueve ningún px.
+    fn held(&self, v: f32) -> f32 {
+        if self.pixel { (v * 24.0).round() / 24.0 } else { v }
+    }
+
+    /// Una nube maciza: la unión de sus lóbulos, con borde neto. Los dos px de arriba van
+    /// más claros (les da el cielo) y el de abajo más oscuro. El centro llega en px enteros,
+    /// así la forma no tiembla mientras el viento la arrastra.
+    fn draw_pixel_cloud(&self, canvas: &mut Canvas, (cx, cy): (f32, f32), unit: f32, shape: f32, tone: Rgb, alpha: f32) {
+        let lobes: Vec<(f32, f32, f32, f32)> = (0..4)
+            .map(|i| {
+                let a = shape + i as f32 * 1.7;
+                let (ox, oy) = ((i as f32 - 1.5) * unit * 1.25, a.sin() * unit * 0.3);
+                (cx + ox, cy + oy, unit * (1.5 + 0.4 * a.cos()), unit * (0.75 + 0.2 * a.sin()))
+            })
+            .collect();
+        let inside = |px: i32, py: i32| {
+            lobes.iter().any(|&(lx, ly, rx, ry)| {
+                let (dx, dy) = ((px as f32 + 0.5 - lx) / rx, (py as f32 + 0.5 - ly) / ry);
+                dx * dx + dy * dy < 1.0
+            })
+        };
+        let (lit, under) = (tone.add(Rgb::WHITE, 0.10), tone.scale(0.86));
+        let reach = unit * 4.0;
+        for py in (cy - reach) as i32..=(cy + reach) as i32 {
+            for px in (cx - reach * 1.5) as i32..=(cx + reach * 1.5) as i32 {
+                if !inside(px, py) {
+                    continue;
+                }
+                let c = if !inside(px, py - 2) { lit } else if !inside(px, py + 1) { under } else { tone };
+                canvas.paint(px, py, c, alpha);
             }
         }
     }
@@ -638,7 +690,7 @@ impl Scenery {
     fn draw_moon(&self, canvas: &mut Canvas, view: &View, pal: &Palette, k: f32) {
         let (mx, my, r) = self.moon(canvas, view);
         let color = pal.petal_light.mix(Rgb::WHITE, 0.6);
-        let halo = k * (0.07 + 0.10 * self.bands.level + 0.10 * self.climax_pulse);
+        let halo = self.held(k * (0.07 + 0.10 * self.bands.level + 0.10 * self.climax_pulse));
         let reach = r * 4.0;
         for y in (my - reach) as i32..=(my + reach) as i32 {
             for x in (mx - reach) as i32..=(mx + reach) as i32 {

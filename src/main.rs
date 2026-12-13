@@ -1471,6 +1471,16 @@ fn dump_frame(secs: f32, w: u16, h: u16, args: &Args) -> String {
     if let Some(f) = args.filter {
         f.apply(&mut canvas, 0.0);
     }
+    // Depuración: DISKTUI_PNG=<ruta> guarda los píxeles del lienzo tal cual (un px por px de la escena), para
+    // medirlos con herramientas de pixel art.
+    if let Some(path) = std::env::var_os("DISKTUI_PNG") {
+        let (pw, ph) = (canvas.w as u32, canvas.px_h() as u32);
+        let img = image::RgbImage::from_fn(pw, ph, |x, y| {
+            let (r, g, b) = canvas.pixels()[(y * pw + x) as usize].to_u8();
+            image::Rgb([r, g, b])
+        });
+        let _ = img.save(path);
+    }
     let area = Rect::new(0, 0, w, h);
     let mut buf = Buffer::empty(area);
     // Con `--reloj`, la hora en grande, como en el reproductor.

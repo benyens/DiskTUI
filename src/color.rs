@@ -6,6 +6,13 @@ use ratatui::style::Color;
 pub struct Rgb(pub f32, pub f32, pub f32);
 
 impl Rgb {
+    /// Escalones de color para el pixel art: 18 por canal, más finos en lo oscuro (en raíz
+    /// cuadrada). Una mezcla suave (un halo, algo translúcido) queda en pocos tonos fijos.
+    pub fn posterize(self) -> Rgb {
+        let q = |v: f32| ((v.clamp(0.0, 1.0).sqrt() * 18.0).round() / 18.0).powi(2);
+        Rgb(q(self.0), q(self.1), q(self.2))
+    }
+
     pub const BLACK: Rgb = Rgb(0.0, 0.0, 0.0);
     pub const WHITE: Rgb = Rgb(1.0, 1.0, 1.0);
 

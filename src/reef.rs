@@ -40,12 +40,6 @@ fn noise(x: f32, seed: u32) -> f32 {
     a + (b - a) * f
 }
 
-/// Escalones de color, más finos en lo oscuro (en raíz cuadrada): 18 por canal.
-fn posterize(c: Rgb) -> Rgb {
-    let q = |v: f32| ((v.clamp(0.0, 1.0).sqrt() * 18.0).round() / 18.0).powi(2);
-    Rgb(q(c.0), q(c.1), q(c.2))
-}
-
 /// Intensidades que siguen a la música, en escalones de 1/24.
 fn held(v: f32) -> f32 {
     (v * 24.0).round() / 24.0
@@ -753,7 +747,7 @@ impl Scene for Reef {
         self.draw_front(canvas, &sea);
         // Lo translúcido (medusas, halos, rayos) deja mezclas: todo a escalones fijos de color.
         for c in canvas.pixels_mut() {
-            *c = posterize(*c);
+            *c = c.posterize();
         }
     }
 

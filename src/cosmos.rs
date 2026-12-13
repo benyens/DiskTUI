@@ -436,7 +436,7 @@ impl Scene for Cosmos {
         self.draw_waves(canvas, &view, pal);
         // Todo lo de atrás (espacio, nebulosas, corona, órbitas) a escalones fijos de color.
         for c in canvas.pixels_mut() {
-            *c = posterize(*c);
+            *c = c.posterize();
         }
 
         // Planetas del fondo, sol, planetas del frente; los cometas pasan por delante.
@@ -898,12 +898,6 @@ impl Cosmos {
 fn normalize(v: (f32, f32, f32)) -> (f32, f32, f32) {
     let n = (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt().max(1e-6);
     (v.0 / n, v.1 / n, v.2 / n)
-}
-
-/// Escalones de color, más finos en lo oscuro (en raíz cuadrada): 18 por canal.
-fn posterize(c: Rgb) -> Rgb {
-    let q = |v: f32| ((v.clamp(0.0, 1.0).sqrt() * 18.0).round() / 18.0).powi(2);
-    Rgb(q(c.0), q(c.1), q(c.2))
 }
 
 /// Intensidades que siguen a la música, en escalones de 1/24: un cambio chico no mueve

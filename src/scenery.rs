@@ -499,7 +499,8 @@ impl Scenery {
             ];
             // Rayas verticales que se desplazan: la textura de cortina. En pixel art, de 3 px.
             let su = if self.pixel { (x / 3 * 3) as f32 } else { u };
-            let streak = 0.78 + 0.22 * (su * 0.9 + (su * 0.13 + t * 0.5).sin() * 3.0).sin();
+            // En pixel art, una aurora tenue va lisa: sus rayas quedarían como un código de barras.
+            let streak = if self.pixel && power < 0.08 { 1.0 } else { 0.78 + 0.22 * (su * 0.9 + (su * 0.13 + t * 0.5).sin() * 3.0).sin() };
             for y in 0..(sky * 0.75) as usize {
                 let v = y as f32 / sky;
                 let mut light = 0.0;
@@ -547,8 +548,8 @@ impl Scenery {
                 if glow > 0.004 {
                     canvas.glow(px, py, color, glow);
                 }
-                // Borde suavizado en un píxel.
-                let cover = (r - d + 0.5).clamp(0.0, 1.0);
+                // Borde suavizado en un píxel (neto en pixel art).
+                let cover = if self.pixel { f32::from(u8::from(d <= r)) } else { (r - d + 0.5).clamp(0.0, 1.0) };
                 if cover > 0.0 {
                     canvas.paint(px, py, color.mix(Rgb::WHITE, 0.45 * (1.0 - d / r).max(0.0)), cover * amount);
                 }
@@ -699,13 +700,14 @@ impl Scenery {
                 if glow > 0.004 {
                     canvas.glow(x, y, color, glow);
                 }
-                // Disco menos otro disco corrido: queda la medialuna.
-                const SS: i32 = 3;
+                // Disco menos otro disco corrido: queda la medialuna. En pixel art, sin
+                // suavizar: una muestra por px.
+                let ss = if self.pixel { 1 } else { 3 };
                 let mut lit = 0;
-                for sy in 0..SS {
-                    for sx in 0..SS {
-                        let px = x as f32 + (sx as f32 + 0.5) / SS as f32 - mx;
-                        let py = y as f32 + (sy as f32 + 0.5) / SS as f32 - my;
+                for sy in 0..ss {
+                    for sx in 0..ss {
+                        let px = x as f32 + (sx as f32 + 0.5) / ss as f32 - mx;
+                        let py = y as f32 + (sy as f32 + 0.5) / ss as f32 - my;
                         let inside = px * px + py * py <= r * r;
                         let (cx, cy) = (px - 0.5 * r * self.moon_side, py + 0.18 * r);
                         let shadow = cx * cx + cy * cy <= (0.92 * r).powi(2);
@@ -713,7 +715,7 @@ impl Scenery {
                     }
                 }
                 if lit > 0 {
-                    canvas.paint(x, y, color, k * lit as f32 / (SS * SS) as f32);
+                    canvas.paint(x, y, color, k * lit as f32 / (ss * ss) as f32);
                 }
             }
         }
@@ -727,15 +729,15 @@ impl Scenery {
         for (layer, night, noon) in [(0usize, 0.11f32, 0.42f32), (1, 0.20, 0.62)] {
             let body = sky.mix(pal.stem.mix(pal.leaf, 0.5 * day), night + (noon - night) * day);
             // El borde de los cerros lejanos se ilumina con los graves.
-            let rim = body.add(pal.accent, if layer == 0 { 0.05 + 0.12 * self.bands.bass } else { 0.03 });
+            let rim = body.add(pal.accent, if layer == 0 { 0.05 + self.held(0.12 * self.bands.bass) } else { 0.03 });
             for x in 0..w {
                 let top = ground * (1.0 - self.hill(layer, x as f32 / w.max(1) as f32));
-                let first = top.floor() as i32;
+                // En pixel art el perfil es neto y opaco; si no, se suaviza en el borde.
+                let first = if self.pixel { top.round() as i32 } else { top.floor() as i32 };
                 for y in first.max(0)..ground as i32 {
-                    // Cobertura parcial en el borde, para suavizar el perfil.
-                    let cover = if y == first { 1.0 - top.fract() } else { 1.0 };
+                    let cover = if self.pixel { 1.0 } else if y == first { (1.0 - top.fract()) * 0.92 } else { 0.92 };
                     let color = if y <= first + 1 { rim } else { body };
-                    canvas.paint(x as i32, y, color, k * cover * 0.92);
+                    canvas.paint(x as i32, y, color, k * cover);
                 }
             }
         }
@@ -843,7 +845,10 @@ impl Scenery {
             for dy in -2..=2 {
                 for dx in -2..=2 {
                     let d2 = (dx * dx + dy * dy) as f32;
-                    canvas.glow(px as i32 + dx, py as i32 + dy, light, 0.20 * bright * (-d2 / 2.2).exp());
+                    let halo = 0.20 * bright * (-d2 / 2.2).exp();
+                    // En pixel art, el halo en escalones: un anillo, un tono.
+                    let halo = if self.pixel { (halo / 0.05).floor() * 0.05 } else { halo };
+                    canvas.glow(px as i32 + dx, py as i32 + dy, light, halo);
                 }
             }
             let (cx, cy) = (px.floor() as i32, (py / 2.0).floor() as i32);

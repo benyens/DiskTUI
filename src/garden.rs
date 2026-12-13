@@ -116,7 +116,9 @@ impl Garden {
             plant.ambient = false;
             members.push(Member { plant, x, scale, delay, voice });
         }
-        Garden { members, scenery: Scenery::new(seed), fixed_petals: petals.is_some(), size: (0, 0) }
+        let mut scenery = Scenery::new(seed);
+        scenery.pixel = true;
+        Garden { members, scenery, fixed_petals: petals.is_some(), size: (0, 0) }
     }
 
     pub fn main(&self) -> &Plant {

@@ -1,4 +1,9 @@
 //! Dibuja la planta en el lienzo: fondo, resplandor, tallo, hojas, flor, tierra y partículas.
+//!
+//! El cielo, los cerros, los resplandores y las flores van como pixel art (método
+//! pixelcore): en franjas y escalones de color, bordes netos y lo que gira avanza a saltos.
+//! Tallos, hojas, zarcillos y pasto siguen en Braille, y la tierra y las partículas en
+//! glifos: es la firma del jardín.
 
 use std::f32::consts::PI;
 
@@ -63,13 +68,24 @@ pub fn draw(canvas: &mut Canvas, garden: &Garden, pal: &Palette) {
     let ph = canvas.px_h().max(1) as f32;
     // El fondo se tiñe con la intensidad de la canción y destella en cada clímax.
     let main = garden.main();
-    let lift = 0.022 * main.bands.intensity + 0.09 * main.climax_pulse;
-    // El cielo lo pone el clima; la carátula lo tiñe apenas.
+    let lift = held(0.022 * main.bands.intensity + 0.09 * main.climax_pulse);
+    // El cielo lo pone el clima; la carátula lo tiñe apenas. En ocho franjas, con las
+    // costuras un poco corridas.
     let scenery = &garden.scenery;
-    canvas.clear(|_, y| scenery.sky(y as f32 / ph).mix(pal.bg_bottom, 0.12).add(pal.petal, lift));
+    canvas.clear(|x, y| {
+        let row = (y as f32 / ph * SKY_BANDS).floor();
+        let seam = (1.4 * (x as f32 * 0.09 + row * 1.7).sin()).round();
+        let band = ((y as f32 + seam) / ph * SKY_BANDS).floor().clamp(0.0, SKY_BANDS - 1.0);
+        scenery.sky((band + 0.5) / SKY_BANDS).mix(pal.bg_bottom, 0.12).add(pal.petal, lift)
+    });
 
-    // Cielo y cerros, detrás de todo.
+    // Cielo y cerros, detrás de todo. Lo que el clima pinta suave (el halo del sol, la luna)
+    // queda a escalones fijos de color.
     garden.scenery.draw_back(canvas, &main_view, pal);
+    let sky_rows = (main_view.ground.max(0.0) as usize).min(canvas.px_h()) * canvas.w;
+    for c in &mut canvas.pixels_mut()[..sky_rows] {
+        *c = c.posterize();
+    }
 
     // Las laterales primero: quedan detrás de la principal.
     let layers: Vec<(&Plant, View, Palette, Flower)> = garden
@@ -102,7 +118,7 @@ pub fn draw(canvas: &mut Canvas, garden: &Garden, pal: &Palette) {
     garden.scenery.draw_front(canvas, &main_view, pal);
 }
 
-/// Halo de luz detrás de la flor y destello en la base con cada bombo.
+/// Halo de luz detrás de la flor y destello en la base con cada bombo, en anillos de un tono.
 fn draw_glow(canvas: &mut Canvas, view: &View, plant: &Plant, f: &Flower, pal: &Palette, dusk: f32) {
     let b = &plant.bands;
     let presence = smoothstep(0.0, 0.3, plant.growth) * (0.4 + 0.6 * f.open);
@@ -113,13 +129,15 @@ fn draw_glow(canvas: &mut Canvas, view: &View, plant: &Plant, f: &Flower, pal: &
         * dusk;
     let (fx, fy) = view.px(f.x, f.y);
     let r = (f.radius * view.scale).max(1.0);
-    disc(canvas, fx, fy, r * 3.2, |d| intensity * (-(d / (r * 1.5)).powi(2)).exp(), pal.petal);
+    let intensity = held(intensity);
+    // Ceñido a la flor: un par de anillos alrededor, más en los clímax.
+    disc(canvas, fx.round(), fy.round(), r * 2.6, |d| stepped(intensity * (-(d / (r * 1.15)).powi(2)).exp()), pal.petal);
 
-    let base = 0.22 * plant.kick_pulse * smoothstep(0.0, 0.05, plant.growth);
+    let base = held(0.22 * plant.kick_pulse * smoothstep(0.0, 0.05, plant.growth));
     if base > 0.01 {
         let (bx, by) = view.px(0.0, 0.0);
         let br = 0.09 * view.scale;
-        disc(canvas, bx, by, br * 2.5, |d| base * (-(d / br).powi(2)).exp(), pal.accent);
+        disc(canvas, bx.round(), by.round(), br * 2.5, |d| stepped(base * (-(d / br).powi(2)).exp()), pal.accent);
     }
 }
 
@@ -247,10 +265,12 @@ fn draw_tendrils(canvas: &mut Canvas, view: &View, plant: &Plant, pal: &Palette)
     }
 }
 
-/// Flor: rosa polar por capas, `r(θ) = |cos(n·θ/2)|^p`, con suavizado por supermuestreo.
+/// Flor: rosa polar por capas, `r(θ) = |cos(n·θ/2)|^p`, como pixel art: una muestra por px
+/// (borde neto), el centro en un px entero y el radio en medios px, así no tiembla.
 pub fn draw_flower(canvas: &mut Canvas, view: &View, plant: &Plant, f: &Flower, pal: &Palette) {
     let (cx, cy) = view.px(f.x, f.y);
-    let radius = f.radius * view.scale;
+    let (cx, cy) = (cx.round(), cy.round());
+    let radius = (f.radius * view.scale * 2.0).round() / 2.0;
     if radius < 0.4 {
         return;
     }
@@ -258,23 +278,10 @@ pub fn draw_flower(canvas: &mut Canvas, view: &View, plant: &Plant, f: &Flower, 
     let reach = radius * 1.12 + 1.0;
     let (x0, x1) = ((cx - reach).floor() as i32, (cx + reach).ceil() as i32);
     let (y0, y1) = ((cy - reach).floor() as i32, (cy + reach).ceil() as i32);
-    const SS: usize = 3;
     for y in y0..=y1 {
         for x in x0..=x1 {
-            let (mut acc, mut hits) = ((0.0f32, 0.0f32, 0.0f32), 0u32);
-            for sy in 0..SS {
-                for sx in 0..SS {
-                    let dx = x as f32 + (sx as f32 + 0.5) / SS as f32 - cx;
-                    let dy = cy - (y as f32 + (sy as f32 + 0.5) / SS as f32);
-                    if let Some(c) = shader.sample(dx, dy) {
-                        acc = (acc.0 + c.0, acc.1 + c.1, acc.2 + c.2);
-                        hits += 1;
-                    }
-                }
-            }
-            if hits > 0 {
-                let n = hits as f32;
-                canvas.blend(x, y, Rgb(acc.0 / n, acc.1 / n, acc.2 / n), n / (SS * SS) as f32);
+            if let Some(c) = shader.sample(x as f32 + 0.5 - cx, cy - (y as f32 + 0.5)) {
+                canvas.blend(x, y, c, 1.0);
             }
         }
     }
@@ -285,13 +292,10 @@ pub fn draw_flower(canvas: &mut Canvas, view: &View, plant: &Plant, f: &Flower, 
     for i in 1..=seeds.min(34) {
         let r = 0.36 * radius * (i as f32 / 34.0).sqrt() * (1.0 + 0.2 * plant.bands.treble);
         let a = i as f32 * 2.399_963 - plant.rot * 1.7;
-        let twinkle = 0.55 + 0.45 * (plant.time * 6.0 + i as f32).sin() * plant.bands.treble;
-        canvas.blend(
-            (cx + a.cos() * r).floor() as i32,
-            (cy - a.sin() * r).floor() as i32,
-            seed_color,
-            (0.85 * twinkle * smoothstep(0.1, 0.5, f.open)).clamp(0.0, 1.0),
-        );
+        let twinkle = 0.55 + 0.45 * (stepped_time(plant.time) * 6.0 + i as f32).sin() * plant.bands.treble;
+        // Tres brillos posibles, no un degradé.
+        let alpha = ((0.85 * twinkle * smoothstep(0.1, 0.5, f.open)).clamp(0.0, 1.0) * 3.0).round() / 3.0;
+        canvas.blend((cx + a.cos() * r).floor() as i32, (cy - a.sin() * r).floor() as i32, seed_color, alpha);
     }
 }
 
@@ -329,29 +333,31 @@ impl FlowerShader {
         // capas si es calmada, tres si es enérgica.
         let pointed = f.genes.map_or(0.0, |g| g.sharp);
         let third = if f.genes.is_some_and(|g| g.layers < 3) { 0.0 } else { 1.0 };
+        // El giro avanza a saltos: los bordes de los pétalos no tiemblan de un cuadro al otro.
+        let rot = (f.rot / ROT_STEP).round() * ROT_STEP;
         FlowerShader {
             radius,
             petals: n,
             sharp: 2.4 + (0.6 + 0.55 * pointed - 2.4) * open,
             core: 0.78 + (0.16 - 0.06 * pointed - 0.78) * open,
-            ruffle: 0.05 * plant.bands.treble,
-            time: plant.time,
+            ruffle: held(0.05 * plant.bands.treble),
+            time: stepped_time(plant.time),
             layers: [
                 Layer {
                     scale: 1.0,
-                    rot: f.rot,
+                    rot,
                     inner: petal.scale(0.55),
                     outer: petal.mix(Rgb::WHITE, 0.22),
                 },
                 Layer {
                     scale: 0.64 * inner_grow,
-                    rot: -f.rot * 0.6 + PI / n,
+                    rot: -rot * 0.6 + PI / n,
                     inner: pal.petal.scale(0.8),
                     outer: pal.petal_light,
                 },
                 Layer {
                     scale: 0.37 * inner_grow * third,
-                    rot: f.rot * 1.4,
+                    rot: rot * 1.4,
                     inner: pal.petal_light.mix(pal.accent, 0.35),
                     outer: pal.petal_light.mix(pal.accent, 0.65),
                 },
@@ -368,7 +374,8 @@ impl FlowerShader {
             return None;
         }
         if r < self.pistil {
-            let t = r / self.pistil;
+            // Tres anillos: el centro más claro.
+            let t = ((r / self.pistil) * 3.0).floor() / 2.0;
             return Some(self.pistil_color.mix(Rgb::WHITE, 0.35 * (1.0 - t)).scale(1.0 - 0.3 * t * t));
         }
         let theta = dy.atan2(dx);
@@ -381,11 +388,11 @@ impl FlowerShader {
             let wave = 1.0 + self.ruffle * (theta * self.petals * 3.0 + self.time * 9.0).sin();
             let edge = layer.scale * (self.core + (1.0 - self.core) * shape) * wave;
             if r < edge {
-                let t = r / edge;
-                // Degradado del centro a la punta; más claro sobre el eje del pétalo, más
-                // oscuro en los valles, para separar un pétalo del vecino.
-                let c = layer.inner.mix(layer.outer, smoothstep(0.0, 1.0, t));
-                out = Some(c.scale(0.78 + 0.22 * shape));
+                // Del centro a la punta en cuatro tonos; los valles entre pétalos, un tono
+                // más oscuros, para separar un pétalo del vecino.
+                let t = ((r / edge) * 4.0).floor() / 3.0;
+                let c = layer.inner.mix(layer.outer, smoothstep(0.0, 1.0, t.min(1.0)));
+                out = Some(c.scale(if shape > 0.45 { 1.0 } else { 0.82 }));
             }
         }
         out
@@ -440,6 +447,27 @@ fn draw_grass(canvas: &mut Canvas, view: &View, plant: &Plant, pal: &Palette) {
             canvas.dot(x as i32 + bend, ground - 1 - k, color.mix(pal.leaf, hash(x, 79) * 0.6));
         }
     }
+}
+
+/// Franjas del cielo.
+const SKY_BANDS: f32 = 8.0;
+/// Paso del giro de la flor, en radianes.
+const ROT_STEP: f32 = 0.04;
+
+/// Intensidades que siguen a la música, en escalones de 1/24: un cambio chico no mueve
+/// ningún px.
+fn held(v: f32) -> f32 {
+    (v * 24.0).round() / 24.0
+}
+
+/// Luz de un resplandor en escalones de 0.05: anillos de un tono.
+fn stepped(k: f32) -> f32 {
+    (k / 0.05).floor() * 0.05
+}
+
+/// Tiempo a saltos de 1/8 s, para lo que ondula en la flor.
+fn stepped_time(t: f32) -> f32 {
+    (t * 8.0).floor() / 8.0
 }
 
 /// Ruido determinista 0..1 por celda.

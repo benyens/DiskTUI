@@ -2,6 +2,10 @@
 //!
 //! Coordenadas de mundo: origen en el sol, `y` hacia arriba, órbita exterior de radio 1.
 //! Las órbitas se ven inclinadas: el eje vertical se aplasta por `TILT`.
+//!
+//! Dibujada como pixel art (método pixelcore): todo en px enteros, cada cosa en pocos
+//! tonos fijos, la luz del sol en escalones sobre los planetas, y lo que se anima en las
+//! superficies avanza a saltos.
 
 use std::f32::consts::TAU;
 
@@ -22,6 +26,8 @@ const STARS_FULL_AT: f32 = 0.20;
 const SUN_BORN: (f32, f32) = (0.05, 0.20);
 const PLANETS_FROM: f32 = 0.20;
 const PLANETS_SPAN: f32 = 0.48;
+/// Escalón de luz de la corona: cada anillo, un tono.
+const CORONA_STEP: f32 = 0.08;
 
 struct Star {
     /// Posición como fracción del lienzo, para sobrevivir cambios de tamaño.
@@ -420,34 +426,28 @@ impl Scene for Cosmos {
 
     fn draw(&self, canvas: &mut Canvas, pal: &Palette) {
         let view = View::new(canvas);
-        let b = &self.bands;
-        let ph = canvas.px_h().max(1) as f32;
         let sun = self.sun_level();
         let sun_color = pal.petal.mix(pal.accent, 0.25);
 
-        // Fondo: espacio más oscuro que el del jardín; destella en los clímax.
-        let tint = self.tint();
-        let lift = 0.012 * b.intensity + 0.06 * self.climax_pulse;
-        canvas.clear(|_, y| {
-            pal.bg_top.scale(0.45).mix(pal.bg_bottom.scale(0.6), y as f32 / ph).add(sun_color, lift).add(tint, 0.035)
-        });
-        self.draw_nebulae(canvas, pal);
+        self.draw_space(canvas, pal, sun_color);
         self.draw_corona(canvas, &view, sun, sun_color);
-
-        // Trazo fino: órbitas, estelas, cinturón, ondas y cometas.
         self.draw_orbits(canvas, &view, pal);
         self.draw_belt(canvas, &view, pal);
         self.draw_waves(canvas, &view, pal);
-        self.draw_comets(canvas, &view, pal);
+        // Todo lo de atrás (espacio, nebulosas, corona, órbitas) a escalones fijos de color.
+        for c in canvas.pixels_mut() {
+            *c = posterize(*c);
+        }
 
-        // Planetas del fondo, sol, planetas del frente.
+        // Planetas del fondo, sol, planetas del frente; los cometas pasan por delante.
         for p in self.planets.iter().filter(|p| p.age >= 0.0 && p.angle.sin() > 0.0) {
             self.draw_planet(canvas, &view, p, pal);
         }
-        self.draw_sun(canvas, &view, sun, sun_color, pal);
+        self.draw_sun(canvas, &view, sun, sun_color);
         for p in self.planets.iter().filter(|p| p.age >= 0.0 && p.angle.sin() <= 0.0) {
             self.draw_planet(canvas, &view, p, pal);
         }
+        self.draw_comets(canvas, &view, pal);
 
         self.draw_stars(canvas, pal);
     }
@@ -503,34 +503,59 @@ impl Cosmos {
         }
     }
 
-    fn draw_nebulae(&self, canvas: &mut Canvas, pal: &Palette) {
+    /// Tiempo a saltos de 1/8 s: lo que se anima sobre las superficies (granulación, rayos,
+    /// giro de los planetas, nebulosas) avanza "de a dos", como en el pixel art.
+    fn stepped_time(&self) -> f32 {
+        (self.time * 8.0).floor() / 8.0
+    }
+
+    /// El fondo: el espacio de un solo tono y las nebulosas en tres, con el borde irregular
+    /// de un ruido de grano grueso (grupos de px, nunca puntos sueltos).
+    fn draw_space(&self, canvas: &mut Canvas, pal: &Palette, sun_color: Rgb) {
+        let (w, ph) = (canvas.w as f32, canvas.px_h().max(1) as f32);
+        let b = &self.bands;
+        let tint = self.tint();
+        let lift = held(0.012 * b.intensity + 0.06 * self.climax_pulse);
         let presence = smoothstep(0.02, 0.35, self.age) * self.shrink();
-        let strength = presence * (0.035 + 0.06 * self.bands.intensity + 0.05 * self.climax_pulse);
-        if strength < 0.004 {
-            return;
-        }
-        let (w, ph) = (canvas.w as f32, canvas.px_h() as f32);
+        let strength = held(presence * (0.035 + 0.06 * b.intensity + 0.05 * self.climax_pulse));
+        let t = self.stepped_time();
         let blobs: Vec<(f32, f32, f32, Rgb)> = self
             .nebulae
             .iter()
             .enumerate()
             .map(|(i, (x, y, r, role))| {
-                let drift = (self.time * 0.05 + i as f32 * 2.1).sin() * 0.03;
-                let color = [pal.petal, pal.accent, pal.leaf][*role as usize % 3].mix(self.tint(), 0.40);
-                ((x + drift) * w, y * ph, r * w.max(ph * 2.0) * 0.5, color)
+                let drift = ((t * 0.05 + i as f32 * 2.1).sin() * 0.03 * w).round();
+                let color = [pal.petal, pal.accent, pal.leaf][*role as usize % 3].mix(tint, 0.40);
+                (x * w + drift, y * ph, r * w.max(ph * 2.0) * 0.5, color)
             })
             .collect();
-        for y in 0..canvas.px_h() {
-            for x in 0..canvas.w {
-                for (bx, by, r, color) in &blobs {
-                    // Píxeles cuadrados: sin corrección de aspecto.
-                    let d2 = ((x as f32 - bx).powi(2) + (y as f32 - by).powi(2)) / (r * r);
-                    if d2 < 4.0 {
-                        canvas.glow(x as i32, y as i32, *color, strength * (-d2 * 1.6).exp());
+        let seed = (self.lean * 1e5) as i32 as u32;
+        let space = pal.bg_top.scale(0.45).mix(pal.bg_bottom.scale(0.6), 0.5).add(sun_color, lift).add(tint, 0.035);
+        canvas.clear(|x, y| {
+            let (xf, yf) = (x as f32, y as f32);
+            if strength < 0.004 {
+                return space;
+            }
+            let (mut total, mut best) = (0.0, (0.0, Rgb::BLACK));
+            for (bx, by, r, color) in &blobs {
+                // Píxeles cuadrados: sin corrección de aspecto.
+                let d2 = ((xf - bx).powi(2) + (yf - by).powi(2)) / (r * r);
+                if d2 < 4.0 {
+                    let f = (-d2 * 1.6).exp();
+                    total += f;
+                    if f > best.0 {
+                        best = (f, *color);
                     }
                 }
             }
-        }
+            if total < 0.05 {
+                return space;
+            }
+            // El ruido corre los bordes (no abre agujeros adentro): nubes de contorno irregular.
+            let f = total + 0.34 * (noise2(xf / 12.0, yf / 12.0, seed) - 0.5) + 0.12 * (noise2(xf / 5.0, yf / 5.0, seed + 1) - 0.5);
+            let level = [0.3, 0.55, 0.85].iter().filter(|&&k| f > k).count() as f32;
+            space.add(best.1, strength * 0.4 * level)
+        });
     }
 
     fn sun_radius_px(&self, view: &View, level: f32) -> f32 {
@@ -543,7 +568,8 @@ impl Cosmos {
             * (1.0 + 0.05 * (1.0 - b.beat_phase).powi(2) * b.song.tempo_confidence)
     }
 
-    /// Corona: resplandor con rayos que giran lento. Antes de nacer el sol, es solo un brillo.
+    /// Corona: resplandor con rayos que giran lento, en anillos de un tono cada uno. Antes de
+    /// nacer el sol, es solo un brillo.
     fn draw_corona(&self, canvas: &mut Canvas, view: &View, level: f32, color: Rgb) {
         let b = &self.bands;
         // El brillo aparece antes que el disco: primero se ve una nube que se enciende.
@@ -551,43 +577,57 @@ impl Cosmos {
         if glow < 0.01 {
             return;
         }
-        let r = self.sun_radius_px(view, level.max(0.25));
-        let power = glow * (0.22 + 0.40 * b.level + 0.25 * self.kick_pulse + 0.55 * self.climax_pulse);
+        let r = self.sun_radius_px(view, level.max(0.25)).round().max(1.0);
+        let power = held(glow * (0.22 + 0.40 * b.level + 0.25 * self.kick_pulse + 0.55 * self.climax_pulse));
+        let flare = held(0.4 + b.level);
+        let t = self.stepped_time();
+        let (cx, cy) = (view.cx.round(), view.cy.round());
         let reach = r * 4.5;
-        let (x0, x1) = ((view.cx - reach).floor() as i32, (view.cx + reach).ceil() as i32);
-        let (y0, y1) = ((view.cy - reach).floor() as i32, (view.cy + reach).ceil() as i32);
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let (dx, dy) = (x as f32 + 0.5 - view.cx, y as f32 + 0.5 - view.cy);
-                let d = (dx * dx + dy * dy).sqrt();
+        for y in (cy - reach) as i32..=(cy + reach) as i32 {
+            for x in (cx - reach) as i32..=(cx + reach) as i32 {
+                let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+                let d = dx.hypot(dy);
+                if d > reach {
+                    continue;
+                }
                 let theta = dy.atan2(dx);
-                let rays = 1.0
-                    + 0.35 * (theta * 6.0 + self.time * 0.5).sin() * (theta * 11.0 - self.time * 0.3).sin()
-                        * (0.4 + b.level);
+                let rays = 1.0 + 0.35 * (theta * 6.0 + t * 0.5).sin() * (theta * 11.0 - t * 0.3).sin() * flare;
                 let k = power * (-(d - r).max(0.0) / (r * 0.95)).exp() * rays;
-                if k > 0.004 {
+                let k = (k / CORONA_STEP).floor() * CORONA_STEP;
+                if k > 0.0 {
                     canvas.glow(x, y, color, k);
                 }
             }
         }
     }
 
-    fn draw_sun(&self, canvas: &mut Canvas, view: &View, level: f32, color: Rgb, pal: &Palette) {
+    /// El sol: un disco de borde neto en cuatro tonos (centro casi blanco, borde más oscuro),
+    /// con manchas de granulación que se corren a saltos.
+    fn draw_sun(&self, canvas: &mut Canvas, view: &View, level: f32, color: Rgb) {
         let r = self.sun_radius_px(view, level);
         if r < 0.5 {
             return;
         }
-        let core = color.mix(Rgb::WHITE, 0.82);
-        let limb = color.scale(0.80);
-        let t = self.time;
-        disc(canvas, view.cx, view.cy, r, |dx, dy| {
-            let d = (dx * dx + dy * dy).sqrt() / r;
-            // Granulación: manchas que se mueven lento por la superficie.
-            let grain = (dx * 0.9 + t * 1.1).sin() * (dy * 1.2 - t * 0.8).sin() + ((dx + dy) * 0.5 + t * 0.6).sin();
-            core.mix(color, d.powf(1.4))
-                .mix(limb, smoothstep(0.7, 1.0, d))
-                .add(pal.accent, 0.07 * grain)
-        });
+        let r = r.round().max(1.0);
+        let ramp = [color.scale(0.80), color, color.mix(Rgb::WHITE, 0.45), color.mix(Rgb::WHITE, 0.82)];
+        let t = self.stepped_time();
+        let (cx, cy) = (view.cx.round() as i32, view.cy.round() as i32);
+        let ri = r as i32 + 1;
+        for dy in -ri..=ri {
+            for dx in -ri..=ri {
+                let d2 = (dx * dx + dy * dy) as f32;
+                if d2 > r * r + r * 0.6 {
+                    continue;
+                }
+                let d = d2.sqrt() / r;
+                let mut i = 3 - [0.45, 0.72, 0.9].iter().filter(|&&k| d >= k).count();
+                // Granulación: manchas de unos px, un tono más oscuras, solo en el cuerpo.
+                if (1..=2).contains(&i) && noise2((dx as f32 + t * 1.5) / 2.5, (dy as f32 - t) / 2.5, 7) > 0.66 {
+                    i -= 1;
+                }
+                canvas.blend(cx + dx, cy + dy, ramp[i], 1.0);
+            }
+        }
     }
 
     /// Cuánto iluminan las ondas a un radio dado, 0..1.
@@ -599,175 +639,227 @@ impl Cosmos {
             .min(1.0)
     }
 
-    fn draw_orbits(&self, canvas: &mut Canvas, view: &View, pal: &Palette) {
-        let dot = |canvas: &mut Canvas, (x, y): (f32, f32), color: Rgb, alpha: f32| {
+    /// Una elipse de px enteros: `plot` recibe cada px una sola vez (los vecinos repetidos se
+    /// saltan) junto con su índice a lo largo de la curva.
+    fn trace(&self, view: &View, orbit: f32, mut plot: impl FnMut(i32, i32, usize)) {
+        let steps = (TAU * orbit * view.scale * 1.3).ceil().max(8.0) as usize;
+        let mut last = (i32::MIN, i32::MIN);
+        let mut n = 0;
+        for i in 0..steps {
+            let (x, y) = self.orbit_point(orbit, TAU * i as f32 / steps as f32);
             let (px, py) = view.px(x, y);
-            canvas.dot_over((px * 2.0).round() as i32, (py * 2.0).round() as i32, color, alpha);
-        };
+            let q = (px.round() as i32, py.round() as i32);
+            if q != last {
+                plot(q.0, q.1, n);
+                n += 1;
+                last = q;
+            }
+        }
+    }
+
+    /// Órbitas en raya y espacio, de px enteros, que se encienden cuando pasa una onda; atrás
+    /// de cada planeta, su estela en tres tonos.
+    fn draw_orbits(&self, canvas: &mut Canvas, view: &View, pal: &Palette) {
         for p in self.planets.iter().filter(|p| p.age >= 0.0) {
             let (color, _) = self.planet_color(p, pal);
             // Los planetas oscuros igual dejan una órbita visible.
             let bright = color.mix(Rgb(0.75, 0.78, 0.9), 0.35);
-            let fade = smoothstep(0.0, 2.5, p.age);
-            let lit = self.wave_light(p.orbit);
-            // Línea punteada.
-            let steps = (TAU * p.orbit * view.scale).ceil().max(8.0) as usize;
-            for i in 0..steps {
-                let point = self.orbit_point(p.orbit, TAU * i as f32 / steps as f32);
-                dot(canvas, point, bright.mix(pal.accent, 0.8 * lit), (0.36 + 0.6 * lit) * fade);
-            }
+            let fade = (smoothstep(0.0, 2.5, p.age) * 4.0).round() / 4.0;
+            let lit = held(self.wave_light(p.orbit));
+            let dash = bright.mix(pal.accent, 0.8 * lit);
+            let alpha = (0.24 + 0.6 * lit) * fade;
+            self.trace(view, p.orbit, |x, y, n| {
+                if n % 6 < 4 {
+                    canvas.blend(x, y, dash, alpha);
+                }
+            });
             // Estela detrás del planeta: más larga cuando la música va intensa.
-            let trail = 0.25 + 0.5 * self.bands.intensity + 0.3 * self.bands.mid;
-            let dense = (trail * p.orbit * view.scale * 2.2).ceil().max(2.0) as usize;
+            let trail = held(0.25 + 0.5 * self.bands.intensity + 0.3 * self.bands.mid);
+            let dense = (trail * p.orbit * view.scale * 1.3).ceil().max(2.0) as usize;
+            let tail = bright.mix(Rgb::WHITE, 0.25);
             for i in 0..dense {
                 let u = i as f32 / dense as f32;
-                let point = self.orbit_point(p.orbit, p.angle - trail * u);
-                dot(canvas, point, bright.mix(Rgb::WHITE, 0.25), (1.0 - u).powf(1.3) * fade);
+                let (x, y) = self.orbit_point(p.orbit, p.angle - trail * u);
+                let (px, py) = view.px(x, y);
+                canvas.blend(px.round() as i32, py.round() as i32, tail, [0.85, 0.5, 0.25][((u * 3.0) as usize).min(2)] * fade);
             }
         }
     }
 
+    /// El cinturón: piedras de un px en dos tonos.
     fn draw_belt(&self, canvas: &mut Canvas, view: &View, pal: &Palette) {
-        let fade = smoothstep(self.belt_from, self.belt_from + 0.06, self.age);
+        let fade = (smoothstep(self.belt_from, self.belt_from + 0.06, self.age) * 4.0).round() / 4.0;
         if fade < 0.02 {
             return;
         }
         let rock = pal.soil.mix(Rgb::WHITE, 0.55);
-        for r in &self.belt {
-            let lit = self.wave_light(r.orbit);
+        for (n, r) in self.belt.iter().enumerate() {
+            let lit = held(self.wave_light(r.orbit));
             let (x, y) = self.orbit_point(r.orbit, r.angle);
             let (px, py) = view.px(x, y);
-            canvas.dot_over(
-                (px * 2.0).round() as i32,
-                (py * 2.0).round() as i32,
-                rock.mix(pal.accent, 0.7 * lit),
-                (0.6 + 0.4 * lit) * fade,
-            );
+            let c = if n % 3 == 0 { rock } else { rock.scale(0.68) };
+            canvas.blend(px.round() as i32, py.round() as i32, c.mix(pal.accent, 0.7 * lit), fade);
         }
     }
 
-    /// Solo las ondas de clímax se dibujan; las de bombo solo iluminan las órbitas.
+    /// Solo las ondas de clímax se dibujan (un anillo de px que se apaga en tres pasos); las
+    /// de bombo solo iluminan las órbitas.
     fn draw_waves(&self, canvas: &mut Canvas, view: &View, pal: &Palette) {
         let color = pal.accent.mix(Rgb::WHITE, 0.4);
         for w in self.waves.iter().filter(|w| w.strength > 1.0) {
-            let fade = 1.0 - smoothstep(0.5, 1.5, w.r);
-            let steps = (TAU * w.r * view.scale * 2.0).ceil().max(8.0) as usize;
-            for i in 0..steps {
-                // Las ondas no se encogen con el colapso: se deshace la reducción.
-                let (x, y) = self.orbit_point(w.r / self.shrink().max(0.01), TAU * i as f32 / steps as f32);
-                let (px, py) = view.px(x, y);
-                canvas.dot_over((px * 2.0).round() as i32, (py * 2.0).round() as i32, color, fade);
-            }
+            let fade = ((1.0 - smoothstep(0.5, 1.5, w.r)) * 3.0).ceil() / 3.0;
+            // Las ondas no se encogen con el colapso: se deshace la reducción.
+            self.trace(view, w.r / self.shrink().max(0.01), |x, y, _| canvas.blend(x, y, color, fade));
         }
     }
 
+    /// Cometas: una cabeza en cruz y una cola de px en tres tonos que se apagan.
     fn draw_comets(&self, canvas: &mut Canvas, view: &View, pal: &Palette) {
         let head = pal.accent.mix(Rgb::WHITE, 0.7);
         for c in &self.comets {
             let t = c.age / c.life;
-            let fade = smoothstep(0.0, 0.15, t) * (1.0 - smoothstep(0.6, 1.0, t));
-            // Cola: del núcleo hacia atrás, apagándose.
-            let length = 0.11 * view.scale * 2.0 * (c.vx * c.vx + c.vy * c.vy).sqrt();
-            let steps = length.ceil().max(2.0) as usize;
-            for i in 0..steps {
-                let u = i as f32 / steps as f32;
+            let fade = ((smoothstep(0.0, 0.15, t) * (1.0 - smoothstep(0.6, 1.0, t))) * 3.0).ceil() / 3.0;
+            if fade <= 0.0 {
+                continue;
+            }
+            let length = (0.11 * view.scale * (c.vx * c.vx + c.vy * c.vy).sqrt()).ceil().max(2.0) as usize;
+            for i in (1..length).rev() {
+                let u = i as f32 / length as f32;
                 let (px, py) = view.px(c.x - c.vx * 0.11 * u, c.y - c.vy * 0.11 * u);
-                canvas.dot_over(
-                    (px * 2.0).round() as i32,
-                    (py * 2.0).round() as i32,
-                    head,
-                    fade * (1.0 - u).powf(1.5),
-                );
+                canvas.blend(px.round() as i32, py.round() as i32, head, fade * [0.8, 0.5, 0.25][((u * 3.0) as usize).min(2)]);
             }
             let (hx, hy) = view.px(c.x, c.y);
-            if !canvas.covered(hx.floor() as i32, (hy / 2.0).floor() as i32) {
-                canvas.glyph(hx.floor() as i32, (hy / 2.0).floor() as i32, '✦', head, fade);
+            let (hx, hy) = (hx.round() as i32, hy.round() as i32);
+            canvas.blend(hx, hy, Rgb::WHITE.mix(head, 0.3), fade);
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                canvas.blend(hx + dx, hy + dy, head, 0.5 * fade);
             }
         }
     }
 
+    /// Un planeta en px: disco de borde neto, la luz del sol en cuatro escalones con un px de
+    /// brillo en el borde que lo mira, y la superficie en dos tonos (franjas, manchas o
+    /// casquetes). Los anillos de atrás van antes del disco y los de adelante después.
     fn draw_planet(&self, canvas: &mut Canvas, view: &View, p: &Planet, pal: &Palette) {
         let grow = 1.0 - (1.0 - (p.age / 2.5).clamp(0.0, 1.0)).powi(3);
         let (wx, wy) = self.orbit_point(p.orbit, p.angle);
         let (cx, cy) = view.px(wx, wy);
+        let (cx, cy) = (cx.round() as i32, cy.round() as i32);
         let r = (p.radius * view.scale * grow * (1.0 + 0.10 * self.kick_pulse * self.bands.bass + 0.08 * self.climax_pulse))
             .max(0.7 * grow);
         if r < 0.3 {
             return;
         }
+        let r = (r * 2.0).round() / 2.0;
         let (base, alt) = self.planet_color(p, pal);
         // Luz: desde el sol (en el origen) hacia el planeta, un poco hacia el espectador.
         let dist = (wx * wx + wy * wy).sqrt().max(0.001);
         let light = normalize((-wx / dist, -wy / dist, 0.75));
-        let lit_by_wave = self.wave_light(p.orbit);
+        let toward = ((-wx / dist).round() as i32, (wy / dist).round() as i32);
+        let lit_by_wave = held(self.wave_light(p.orbit));
+        let inside = |dx: i32, dy: i32| ((dx * dx + dy * dy) as f32) <= r * r + r * 0.5;
 
         let ring_color = base.mix(Rgb::WHITE, 0.45);
-        if p.ring && r >= 2.0 {
-            self.draw_ring(canvas, cx, cy, r, ring_color);
+        let ringed = p.ring && r >= 2.0;
+        if ringed {
+            self.draw_ring(canvas, (cx, cy), r, ring_color, true);
         }
         let moon_color = Rgb(0.78, 0.78, 0.82);
+        let t = self.stepped_time();
         for m in 0..p.moons {
-            let a = self.time * (1.6 + 0.7 * m as f32) + p.phase + m as f32 * 2.4;
+            let a = t * (1.6 + 0.7 * m as f32) + p.phase + m as f32 * 2.4;
             if a.sin() > 0.0 {
-                self.draw_moon(canvas, cx, cy, r, m, a, moon_color);
+                self.draw_moon(canvas, (cx, cy), r, m, a, moon_color);
             }
         }
 
-        // Halo de atmósfera.
-        let halo = if p.kind == Kind::Rocky { 0.05 } else { 0.11 };
-        glow_disc(canvas, cx, cy, r * 2.2, |d| halo * (-((d - r).max(0.0) / (r * 0.5)).powi(2)).exp(), base);
+        let (phase, kind, spin) = (p.phase, p.kind, t * 0.25);
+        let detail = r >= 2.5;
+        let ri = r.ceil() as i32 + 1;
+        for dy in -ri..=ri {
+            for dx in -ri..=ri {
+                if !inside(dx, dy) {
+                    // Atmósfera: un px del lado del sol, en los gaseosos y helados.
+                    let edge = inside(dx - 1, dy) || inside(dx + 1, dy) || inside(dx, dy - 1) || inside(dx, dy + 1);
+                    if kind != Kind::Rocky && r >= 2.0 && edge && dx * toward.0 + dy * toward.1 > 0 {
+                        canvas.blend(cx + dx, cy + dy, base, 0.35);
+                    }
+                    continue;
+                }
+                let (nx, ny) = (dx as f32 / r, -(dy as f32) / r);
+                let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
+                let diffuse = (nx * light.0 + ny * light.1 + nz * light.2).max(0.0);
+                let step = [0.18, 0.45, 0.75].iter().filter(|&&k| diffuse > k).count();
+                let surface = if !detail {
+                    base
+                } else {
+                    match kind {
+                        // Franjas horizontales que se deslizan.
+                        Kind::Gas => {
+                            if (ny * 6.5 + phase + (nx * 2.0 + spin).sin() * 0.6).sin() > 0.25 { alt } else { base }
+                        }
+                        // Manchas fijas a la superficie.
+                        Kind::Rocky => {
+                            if (nx * 4.0 + phase + spin).sin() * (ny * 5.0 - phase).cos() > 0.3 { alt } else { base }
+                        }
+                        // Casquetes polares y franjas suaves.
+                        Kind::Ice => {
+                            if ny.abs() > 0.72 {
+                                base.mix(Rgb::WHITE, 0.4)
+                            } else if (ny * 3.0 + phase).sin().abs() > 0.7 {
+                                base.mix(alt, 0.45)
+                            } else {
+                                base
+                            }
+                        }
+                    }
+                };
+                let rim = step >= 2 && !inside(dx + toward.0, dy + toward.1);
+                let mut c = surface.scale([0.28, 0.55, 0.85, 1.05][step]);
+                if rim || (kind == Kind::Ice && diffuse > 0.95) {
+                    c = c.add(Rgb::WHITE, 0.18);
+                }
+                canvas.blend(cx + dx, cy + dy, c.mix(pal.accent, 0.35 * lit_by_wave), 1.0);
+            }
+        }
 
-        let phase = p.phase;
-        let kind = p.kind;
-        let spin = self.time * 0.25;
-        disc(canvas, cx, cy, r, |dx, dy| {
-            let (nx, ny) = (dx / r, -dy / r);
-            let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
-            let diffuse = (nx * light.0 + ny * light.1 + nz * light.2).max(0.0);
-            let surface = match kind {
-                // Franjas horizontales que se deslizan.
-                Kind::Gas => base.mix(alt, 0.5 + 0.5 * (ny * 6.5 + phase + (nx * 2.0 + spin).sin() * 0.6).sin()),
-                // Manchas fijas a la superficie.
-                Kind::Rocky => base.mix(alt, 0.5 + 0.5 * ((nx * 4.0 + phase + spin).sin() * (ny * 5.0 - phase).cos())),
-                Kind::Ice => base.mix(alt, 0.35 * (ny * 3.0 + phase).sin().abs()),
-            };
-            let specular = if kind == Kind::Ice { diffuse.powi(12) * 0.5 } else { 0.0 };
-            surface
-                .scale(0.28 + 0.85 * diffuse)
-                .add(Rgb::WHITE, specular)
-                .mix(pal.accent, 0.35 * lit_by_wave)
-        });
-
+        if ringed {
+            self.draw_ring(canvas, (cx, cy), r, ring_color, false);
+        }
         for m in 0..p.moons {
-            let a = self.time * (1.6 + 0.7 * m as f32) + p.phase + m as f32 * 2.4;
+            let a = t * (1.6 + 0.7 * m as f32) + p.phase + m as f32 * 2.4;
             if a.sin() <= 0.0 {
-                self.draw_moon(canvas, cx, cy, r, m, a, moon_color);
+                self.draw_moon(canvas, (cx, cy), r, m, a, moon_color);
             }
         }
     }
 
-    /// Anillos en Braille, antes del cuerpo: el planeta opaco tapa lo que le pasa por detrás.
-    fn draw_ring(&self, canvas: &mut Canvas, cx: f32, cy: f32, r: f32, color: Rgb) {
+    /// Anillos de px, en dos tonos. La mitad de atrás (`back`) va antes del disco, así el
+    /// planeta la tapa; la de adelante, después, cruzándolo.
+    fn draw_ring(&self, canvas: &mut Canvas, (cx, cy): (i32, i32), r: f32, color: Rgb, back: bool) {
         let (s, c) = self.lean.sin_cos();
         for (k, radius) in [1.95f32, 1.6].into_iter().enumerate() {
             if k == 1 && r < 3.5 {
                 continue;
             }
-            let steps = (TAU * radius * r * 2.5).ceil().max(12.0) as usize;
+            let tone = if k == 0 { color } else { color.scale(0.72) };
+            let steps = (TAU * radius * r * 2.0).ceil().max(12.0) as usize;
             for i in 0..steps {
                 let a = TAU * i as f32 / steps as f32;
+                if (a.sin() > 0.0) != back {
+                    continue;
+                }
                 let (x, y) = (radius * r * a.cos(), radius * r * a.sin() * 0.32);
-                let (px, py) = (cx + x * c - y * s, cy - (x * s + y * c));
-                canvas.dot_over((px * 2.0).round() as i32, (py * 2.0).round() as i32, color, 0.9 - 0.25 * k as f32);
+                let (px, py) = (x * c - y * s, -(x * s + y * c));
+                canvas.blend(cx + px.round() as i32, cy + py.round() as i32, tone, 1.0);
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw_moon(&self, canvas: &mut Canvas, cx: f32, cy: f32, r: f32, index: u8, angle: f32, color: Rgb) {
+    fn draw_moon(&self, canvas: &mut Canvas, (cx, cy): (i32, i32), r: f32, index: u8, angle: f32, color: Rgb) {
         let orbit = r * (2.3 + 0.9 * index as f32) + 1.0;
-        let (x, y) = (cx + orbit * angle.cos(), cy - orbit * angle.sin() * 0.4);
-        canvas.blend(x.floor() as i32, y.floor() as i32, color, 0.9);
+        let (x, y) = (orbit * angle.cos(), orbit * angle.sin() * 0.4);
+        canvas.blend(cx + x.round() as i32, cy - y.round() as i32, color, 1.0);
     }
 
     fn draw_stars(&self, canvas: &mut Canvas, pal: &Palette) {
@@ -808,47 +900,38 @@ fn normalize(v: (f32, f32, f32)) -> (f32, f32, f32) {
     (v.0 / n, v.1 / n, v.2 / n)
 }
 
-/// Disco opaco con borde suavizado. `shade(dx, dy)` da el color de cada punto, con el
-/// desplazamiento en píxeles desde el centro (`dy` hacia abajo).
-fn disc(canvas: &mut Canvas, cx: f32, cy: f32, r: f32, shade: impl Fn(f32, f32) -> Rgb) {
-    const SS: usize = 3;
-    let (x0, x1) = ((cx - r - 1.0).floor() as i32, (cx + r + 1.0).ceil() as i32);
-    let (y0, y1) = ((cy - r - 1.0).floor() as i32, (cy + r + 1.0).ceil() as i32);
-    for y in y0..=y1 {
-        for x in x0..=x1 {
-            let (mut acc, mut hits) = ((0.0f32, 0.0f32, 0.0f32), 0u32);
-            for sy in 0..SS {
-                for sx in 0..SS {
-                    let dx = x as f32 + (sx as f32 + 0.5) / SS as f32 - cx;
-                    let dy = y as f32 + (sy as f32 + 0.5) / SS as f32 - cy;
-                    if dx * dx + dy * dy <= r * r {
-                        let c = shade(dx, dy);
-                        acc = (acc.0 + c.0, acc.1 + c.1, acc.2 + c.2);
-                        hits += 1;
-                    }
-                }
-            }
-            if hits > 0 {
-                let n = hits as f32;
-                canvas.blend(x, y, Rgb(acc.0 / n, acc.1 / n, acc.2 / n), n / (SS * SS) as f32);
-            }
-        }
-    }
+/// Escalones de color, más finos en lo oscuro (en raíz cuadrada): 18 por canal.
+fn posterize(c: Rgb) -> Rgb {
+    let q = |v: f32| ((v.clamp(0.0, 1.0).sqrt() * 18.0).round() / 18.0).powi(2);
+    Rgb(q(c.0), q(c.1), q(c.2))
 }
 
-/// Suma luz en un disco. `falloff(distancia)` da la intensidad.
-fn glow_disc(canvas: &mut Canvas, cx: f32, cy: f32, radius: f32, falloff: impl Fn(f32) -> f32, color: Rgb) {
-    let (x0, x1) = ((cx - radius).floor() as i32, (cx + radius).ceil() as i32);
-    let (y0, y1) = ((cy - radius).floor() as i32, (cy + radius).ceil() as i32);
-    for y in y0..=y1 {
-        for x in x0..=x1 {
-            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-            let k = falloff(d);
-            if k > 0.004 {
-                canvas.glow(x, y, color, k);
-            }
-        }
-    }
+/// Intensidades que siguen a la música, en escalones de 1/24: un cambio chico no mueve
+/// ningún px.
+fn held(v: f32) -> f32 {
+    (v * 24.0).round() / 24.0
+}
+
+fn hash(a: u32, b: u32) -> f32 {
+    let mut h = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77).rotate_left(13);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xC2B2_AE35);
+    h ^= h >> 16;
+    h as f32 / u32::MAX as f32
+}
+
+/// Ruido suave en dos dimensiones, 0..1: para bordes irregulares en grupos de px.
+fn noise2(x: f32, y: f32, seed: u32) -> f32 {
+    let (xi, yi) = (x.floor(), y.floor());
+    let (fx, fy) = (x - xi, y - yi);
+    let (fx, fy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let (i, j) = (xi as i32, yi as i32);
+    let h = |a: i32, b: i32| hash((a as u32) ^ seed.wrapping_mul(0x27D4_EB2F), b as u32);
+    let top = h(i, j) + (h(i + 1, j) - h(i, j)) * fx;
+    let bottom = h(i, j + 1) + (h(i + 1, j + 1) - h(i, j + 1)) * fx;
+    top + (bottom - top) * fy
 }
 
 #[cfg(test)]

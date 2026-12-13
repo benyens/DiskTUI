@@ -5,6 +5,9 @@
 //! baja despacio. A medida que avanza la canción todos van ganando altura. En el clímax
 //! encienden todos a la vez. El viento los lleva de lado y, al salir por un borde, vuelven
 //! por el otro. Dos globos llevan los colores de la carátula.
+//!
+//! Con el pase de pixel art (método pixelcore): cielo en ocho franjas con el clima en modo
+//! pixel, y todo el cuadro a escalones fijos de color.
 
 use crate::analysis::Bands;
 use crate::canvas::Canvas;
@@ -89,6 +92,7 @@ impl Balloons {
     pub fn new(seed: u64) -> Self {
         let mut scenery = Scenery::new(seed ^ 0xBA11_0001);
         scenery.bare = true;
+        scenery.pixel = true;
         let mut rng = Rng::new(seed ^ 0xBA11_F1AE);
         let seed = (rng.next() * 1e6) as u32;
         let mut b = Balloons {
@@ -352,11 +356,21 @@ impl Scene for Balloons {
         let horizon = (h * HORIZON).floor();
         let view = View { cx: w / 2.0, ground: horizon, scale: horizon.max(4.0), weight: 1.0 };
         let scenery = &self.scenery;
-        canvas.clear(|_, y| scenery.sky((y as f32 / horizon).min(1.0)).mix(pal.bg_bottom, 0.05));
+        canvas.clear(|x, y| {
+            // Ocho franjas, con las costuras un poco corridas.
+            let v = |y: f32| (y / horizon).min(1.0);
+            let seam = (1.4 * (x as f32 * 0.09 + (v(y as f32) * 8.0).floor() * 1.7).sin()).round();
+            let band = ((v(y as f32 + seam) * 8.0).floor().clamp(0.0, 7.0) + 0.5) / 8.0;
+            scenery.sky(band).mix(pal.bg_bottom, 0.05)
+        });
         self.scenery.draw_back(canvas, &view, pal);
         self.draw_valley(canvas, pal);
         for b in &self.balloons {
             self.draw_balloon(canvas, b, pal);
+        }
+        // Todo a escalones fijos de color (los glifos y el Braille quedan aparte).
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
         }
     }
 

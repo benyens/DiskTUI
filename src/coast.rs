@@ -6,6 +6,9 @@
 //! sobre la suspensión y el clímax lo hace acelerar con líneas de velocidad. De noche se
 //! encienden los faroles y los focos; con lluvia, los limpiaparabrisas no existen pero el
 //! asfalto brilla.
+//!
+//! Con el pase de pixel art (método pixelcore): cielo en ocho franjas con el clima en modo
+//! pixel, y todo el cuadro a escalones fijos de color.
 
 use crate::analysis::Bands;
 use crate::canvas::Canvas;
@@ -75,6 +78,7 @@ impl Coast {
     pub fn new(seed: u64) -> Self {
         let mut scenery = Scenery::new(seed ^ 0xC0A5_7001);
         scenery.bare = true;
+        scenery.pixel = true;
         let mut rng = Rng::new(seed ^ 0x0D21_7E5A);
         let seed = (rng.next() * 1e6) as u32;
         Coast {
@@ -430,7 +434,13 @@ impl Scene for Coast {
         let horizon = (canvas.px_h() as f32 * HORIZON).floor().max(1.0);
         let view = View { cx: canvas.w as f32 / 2.0, ground: horizon, scale: horizon.max(4.0), weight: 1.0 };
         let scenery = &self.scenery;
-        canvas.clear(|_, y| scenery.sky((y as f32 / horizon).min(1.0)).mix(pal.bg_bottom, 0.08));
+        canvas.clear(|x, y| {
+            // Ocho franjas, con las costuras un poco corridas.
+            let v = |y: f32| (y / horizon).min(1.0);
+            let seam = (1.4 * (x as f32 * 0.09 + (v(y as f32) * 8.0).floor() * 1.7).sin()).round();
+            let band = ((v(y as f32 + seam) * 8.0).floor().clamp(0.0, 7.0) + 0.5) / 8.0;
+            scenery.sky(band).mix(pal.bg_bottom, 0.08)
+        });
         self.scenery.draw_back(canvas, &view, pal);
         self.draw_gulls(canvas);
         self.draw_sea(canvas, pal);
@@ -439,6 +449,10 @@ impl Scene for Coast {
         self.draw_car(canvas, pal);
         self.draw_verge(canvas, pal);
         self.scenery.draw_weather(canvas, &view);
+        // Todo a escalones fijos de color (los glifos y el Braille quedan aparte).
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
+        }
     }
 
     fn new_track(&mut self) {

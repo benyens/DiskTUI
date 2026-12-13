@@ -6,6 +6,9 @@
 //! les da un aletazo que las levanta y los clímax hacen despegar una bandada desde las
 //! flores. Las cercanas son más grandes y rápidas que las lejanas. Con lluvia vuelan pocas;
 //! de noche se vuelven polillas que brillan apenas.
+//!
+//! Con el pase de pixel art (método pixelcore): cielo en ocho franjas con el clima en modo
+//! pixel, y todo el cuadro a escalones fijos de color.
 
 use std::f32::consts::TAU;
 
@@ -70,6 +73,7 @@ impl Meadow {
     pub fn new(seed: u64) -> Self {
         let mut scenery = Scenery::new(seed ^ 0x3EAD_0001);
         scenery.bare = true;
+        scenery.pixel = true;
         let mut rng = Rng::new(seed ^ 0x0B07_7E21);
         let seed = (rng.next() * 1e6) as u32;
         Meadow {
@@ -333,7 +337,13 @@ impl Scene for Meadow {
         let ground = (canvas.px_h() as f32 * GROUND).floor().max(1.0);
         let view = View { cx: canvas.w as f32 / 2.0, ground, scale: ground.max(4.0), weight: 1.0 };
         let scenery = &self.scenery;
-        canvas.clear(|_, y| scenery.sky((y as f32 / ground).min(1.0)).mix(pal.bg_bottom, 0.10));
+        canvas.clear(|x, y| {
+            // Ocho franjas, con las costuras un poco corridas.
+            let v = |y: f32| (y / ground).min(1.0);
+            let seam = (1.4 * (x as f32 * 0.09 + (v(y as f32) * 8.0).floor() * 1.7).sin()).round();
+            let band = ((v(y as f32 + seam) * 8.0).floor().clamp(0.0, 7.0) + 0.5) / 8.0;
+            scenery.sky(band).mix(pal.bg_bottom, 0.10)
+        });
         self.scenery.draw_back(canvas, &view, pal);
         self.draw_land(canvas, pal);
         let (w, h) = (canvas.w as f32, canvas.px_h() as f32);
@@ -349,6 +359,10 @@ impl Scene for Meadow {
             Self::draw_butterfly(canvas, bf, bf.x * w, bf.y * h, color, 1.0 - day);
         }
         self.scenery.draw_weather(canvas, &view);
+        // Todo a escalones fijos de color (los glifos y el Braille quedan aparte).
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
+        }
     }
 
     fn new_track(&mut self) {

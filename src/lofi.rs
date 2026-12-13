@@ -4,6 +4,9 @@
 //! corren por el vidrio. Adentro, la lámpara late con el pulso, el tocadiscos gira con el
 //! tempo, el gato mueve la cola al compás y levanta las orejas con los platillos, y la
 //! guirnalda de luces titila con los agudos. En los clímax se encienden todas las luces.
+//!
+//! Con el pase de pixel art (método pixelcore): cielo en ocho franjas con el clima en modo
+//! pixel, y todo el cuadro a escalones fijos de color.
 
 use std::f32::consts::TAU;
 
@@ -63,6 +66,7 @@ impl Lofi {
     pub fn new(seed: u64) -> Self {
         let mut scenery = Scenery::new(seed ^ 0x10F1_0001);
         scenery.bare = true;
+        scenery.pixel = true;
         Lofi {
             scenery,
             rng: Rng::new(seed ^ 0x0CA7_CA75),
@@ -426,11 +430,21 @@ impl Scene for Lofi {
         let view = View { cx: canvas.w as f32 / 2.0, ground, scale: ground.max(4.0), weight: 1.0 };
         let scenery = &self.scenery;
         let top = h * WINDOW.1;
-        canvas.clear(|_, y| scenery.sky(((y as f32 - top) / (ground - top).max(1.0)).clamp(0.0, 1.0)).mix(pal.bg_bottom, 0.08));
+        canvas.clear(|x, y| {
+            // Ocho franjas, con las costuras un poco corridas.
+            let v = |y: f32| ((y - top) / (ground - top).max(1.0)).clamp(0.0, 1.0);
+            let seam = (1.4 * (x as f32 * 0.09 + (v(y as f32) * 8.0).floor() * 1.7).sin()).round();
+            let band = ((v(y as f32 + seam) * 8.0).floor().clamp(0.0, 7.0) + 0.5) / 8.0;
+            scenery.sky(band).mix(pal.bg_bottom, 0.08)
+        });
         self.scenery.draw_back(canvas, &view, pal);
         self.scenery.draw_weather(canvas, &view);
         self.draw_glass(canvas);
         self.draw_room(canvas, pal);
+        // Todo a escalones fijos de color (los glifos y el Braille quedan aparte).
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
+        }
     }
 
     fn new_track(&mut self) {

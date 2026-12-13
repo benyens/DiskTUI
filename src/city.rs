@@ -3,6 +3,9 @@
 //! El cielo y el clima son los del jardín ([`Scenery`]). Los edificios suben de a uno con
 //! el avance; cada piso escucha una banda (graves abajo, agudos arriba), las balizas laten
 //! con el pulso y los clímax lanzan fuegos artificiales.
+//!
+//! Con el pase de pixel art (método pixelcore): cielo en ocho franjas con el clima en modo
+//! pixel, y todo el cuadro a escalones fijos de color.
 
 use std::f32::consts::TAU;
 
@@ -81,6 +84,7 @@ impl City {
     pub fn new(seed: u64) -> Self {
         let mut scenery = Scenery::new(seed ^ 0xC17D_0001);
         scenery.bare = true;
+        scenery.pixel = true;
         let mut city = City {
             scenery,
             rng: Rng::new(seed ^ 0x0B1D_5EED),
@@ -360,7 +364,13 @@ impl Scene for City {
         let view = View { cx: canvas.w as f32 / 2.0, ground, scale: ground.max(4.0), weight: 1.0 };
         let lift = 0.022 * self.bands.intensity + 0.09 * self.climax_pulse;
         let scenery = &self.scenery;
-        canvas.clear(|_, y| scenery.sky((y as f32 / ground).min(1.0)).mix(pal.bg_bottom, 0.12).add(pal.petal, lift));
+        canvas.clear(|x, y| {
+            // Ocho franjas, con las costuras un poco corridas.
+            let v = |y: f32| (y / ground).min(1.0);
+            let seam = (1.4 * (x as f32 * 0.09 + (v(y as f32) * 8.0).floor() * 1.7).sin()).round();
+            let band = ((v(y as f32 + seam) * 8.0).floor().clamp(0.0, 7.0) + 0.5) / 8.0;
+            scenery.sky(band).mix(pal.bg_bottom, 0.12).add(pal.petal, lift)
+        });
 
         self.scenery.draw_back(canvas, &view, pal);
         self.draw_bursts(canvas, ground, pal);
@@ -369,6 +379,10 @@ impl Scene for City {
         }
         self.draw_street(canvas, ground, pal);
         self.scenery.draw_front(canvas, &view, pal);
+        // Todo a escalones fijos de color (los glifos y el Braille quedan aparte).
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
+        }
     }
 
     /// Un click lanza un fuego artificial ahí.

@@ -3,6 +3,9 @@
 //! Los postes del tendido cruzan la ventana uno por pulso, el tren va más rápido con el
 //! tempo y la energía, y al final de la canción frena en una estación. En los clímax pasa
 //! un pueblo iluminado. El cielo y el clima son los del jardín ([`Scenery`]).
+//!
+//! Con el pase de pixel art (método pixelcore): cielo en ocho franjas con el clima en modo
+//! pixel, y todo el cuadro a escalones fijos de color.
 
 use crate::analysis::Bands;
 use crate::canvas::Canvas;
@@ -59,6 +62,7 @@ impl Train {
     pub fn new(seed: u64) -> Self {
         let mut scenery = Scenery::new(seed ^ 0x7A41_0001);
         scenery.bare = true;
+        scenery.pixel = true;
         let mut rng = Rng::new(seed ^ 0x0007_2A1B);
         let seed = (rng.next() * 1e6) as u32;
         Train {
@@ -336,7 +340,13 @@ impl Scene for Train {
         let horizon = (ph as f32 * HORIZON).floor().max(1.0);
         let view = View { cx: canvas.w as f32 / 2.0, ground: horizon, scale: horizon.max(4.0), weight: 1.0 };
         let scenery = &self.scenery;
-        canvas.clear(|_, y| scenery.sky((y as f32 / horizon).min(1.0)).mix(pal.bg_bottom, 0.12));
+        canvas.clear(|x, y| {
+            // Ocho franjas, con las costuras un poco corridas.
+            let v = |y: f32| (y / horizon).min(1.0);
+            let seam = (1.4 * (x as f32 * 0.09 + (v(y as f32) * 8.0).floor() * 1.7).sin()).round();
+            let band = ((v(y as f32 + seam) * 8.0).floor().clamp(0.0, 7.0) + 0.5) / 8.0;
+            scenery.sky(band).mix(pal.bg_bottom, 0.12)
+        });
         self.scenery.draw_back(canvas, &view, pal);
         self.draw_land(canvas, horizon, pal);
         self.draw_blur(canvas, horizon);
@@ -344,6 +354,10 @@ impl Scene for Train {
         self.draw_poles(canvas, horizon, pal);
         self.scenery.draw_front(canvas, &view, pal);
         self.draw_window(canvas, pal);
+        // Todo a escalones fijos de color (los glifos y el Braille quedan aparte).
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
+        }
     }
 
     /// Un click hace pasar un pueblo iluminado.

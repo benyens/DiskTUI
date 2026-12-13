@@ -5,6 +5,9 @@
 //! golpe; los parlantes laten con el bombo. Abajo, el público: salta en los golpes fuertes,
 //! levanta las manos en el coro y prende las linternas de los celulares en las partes
 //! tranquilas. El clímax trae estrobo y confeti.
+//!
+//! Con el pase de pixel art (método pixelcore): cielo en ocho franjas con el clima en modo
+//! pixel, y todo el cuadro a escalones fijos de color.
 
 use std::f32::consts::TAU;
 
@@ -68,6 +71,7 @@ impl Concert {
     pub fn new(seed: u64) -> Self {
         let mut scenery = Scenery::new(seed ^ 0xC0BC_E001);
         scenery.bare = true;
+        scenery.pixel = true;
         let mut rng = Rng::new(seed ^ 0x57A6_E000);
         let seed = (rng.next() * 1e6) as u32;
         Concert {
@@ -395,7 +399,13 @@ impl Scene for Concert {
         let view = View { cx: canvas.w as f32 / 2.0, ground: horizon, scale: horizon.max(4.0), weight: 1.0 };
         let scenery = &self.scenery;
         // Siempre de noche: el cielo del ánimo, oscurecido.
-        canvas.clear(|_, y| scenery.sky((y as f32 / horizon).min(1.0)).scale(0.35).mix(Rgb(0.02, 0.02, 0.05), 0.5));
+        canvas.clear(|x, y| {
+            // Ocho franjas, con las costuras un poco corridas.
+            let v = |y: f32| (y / horizon).min(1.0);
+            let seam = (1.4 * (x as f32 * 0.09 + (v(y as f32) * 8.0).floor() * 1.7).sin()).round();
+            let band = ((v(y as f32 + seam) * 8.0).floor().clamp(0.0, 7.0) + 0.5) / 8.0;
+            scenery.sky(band).scale(0.35).mix(Rgb(0.02, 0.02, 0.05), 0.5)
+        });
         self.scenery.draw_back(canvas, &view, pal);
         self.draw_stage(canvas, pal);
         self.draw_beams(canvas, pal);
@@ -410,6 +420,10 @@ impl Scene for Concert {
             }
         }
         self.scenery.draw_weather(canvas, &view);
+        // Todo a escalones fijos de color (los glifos y el Braille quedan aparte).
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
+        }
     }
 
     fn new_track(&mut self) {

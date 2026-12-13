@@ -1022,7 +1022,8 @@ flowchart LR
   completo) para fondo, resplandor, pétalos, sol, planetas, órbitas y cometas; Braille para
   tallos, hojas, zarcillos y pasto; glifos (`• ✦ ✧ ❀ ✿ ❁ ░▒▓█`) para polen, estrellas y
   tierra.
-- **Pixel art.** Jardín, fogata, sistema solar y fondo del mar siguen el método de
+- **Pixel art.** Jardín, fogata, sistema solar, fondo del mar, aurora boreal, bosque,
+  tormenta, desierto, pueblo nevado y océano siguen el método de
   [pixelcore](https://github.com/xikhar/pixelcore) (la skill está en `.claude/skills/pixelcore`):
   planos con neblina, rampas de pocos tonos por material, una luz con causa que sube
   escalones enteros (el fuego, el sol, la superficie del mar), grupos de px en vez de

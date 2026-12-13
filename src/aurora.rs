@@ -4,6 +4,11 @@
 //! brillar, los agudos le dan el rizado fino, los graves la mecen y los clímax la abren en
 //! una corona magenta. Si el ánimo trae lluvia, aquí nieva. Una cabaña con la ventana
 //! encendida late con el pulso.
+//!
+//! Dibujada como pixel art (método pixelcore): cielo en franjas, estrellas de un px, la
+//! aurora en rayos de 2 px con el borde de abajo encendido y la luz en escalones, cerros
+//! nevados con la cara que mira a la aurora más clara, el lago que la refleja, y la orilla
+//! con pinos nevados y una cabaña cuya ventana alumbra la nieve.
 
 use std::f32::consts::TAU;
 
@@ -19,6 +24,50 @@ use crate::scenery::Scenery;
 const HORIZON: f32 = 0.66;
 const MAX_FLAKES: usize = 400;
 const MAX_STARS: usize = 3;
+
+/// Nieve de noche, de la sombra a la luz.
+const SNOW: [Rgb; 4] = [Rgb(0.08, 0.10, 0.17), Rgb(0.14, 0.18, 0.28), Rgb(0.23, 0.28, 0.40), Rgb(0.38, 0.45, 0.60)];
+
+fn hash(a: u32, b: u32) -> f32 {
+    let mut h = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77).rotate_left(13);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xC2B2_AE35);
+    h ^= h >> 16;
+    h as f32 / u32::MAX as f32
+}
+
+/// Intensidades que siguen a la música, en escalones de 1/24: un cambio chico no mueve
+/// ningún px.
+fn held(v: f32) -> f32 {
+    (v * 24.0).round() / 24.0
+}
+
+/// Un pino con nieve: pisos que se abren hacia abajo; la primera fila de cada piso y su
+/// borde izquierdo (donde se junta la nieve) en el tono claro de `ramp`, el cuerpo casi
+/// negro, y un tronco de un px.
+fn draw_snowy_pine(canvas: &mut Canvas, x: f32, foot: f32, tall: f32, tiers: f32, ramp: &dyn Fn(usize) -> Rgb) {
+    let body = Rgb(0.02, 0.035, 0.05);
+    let crown = (tall * 0.9).max(1.0);
+    let rows_per_tier = (crown / tiers).max(1.0);
+    let top = foot - tall;
+    for j in 0..tall as i32 {
+        let y = (top + j as f32) as i32;
+        let v = j as f32 / crown;
+        if v >= 1.0 {
+            canvas.solid(x as i32, y, body);
+            continue;
+        }
+        let within = (v * tiers).fract();
+        let half = (tall * 0.28 * v * (0.55 + 0.45 * within)).round() as i32;
+        let first_row = within < 1.0 / rows_per_tier;
+        for dx in -half..=half {
+            let snowy = j == 0 || first_row || (dx == -half && within < 0.75);
+            canvas.solid(x as i32 + dx, y, if snowy { ramp(2) } else { body });
+        }
+    }
+}
 
 struct Flake {
     x: f32,
@@ -139,124 +188,272 @@ impl Aurora {
         (low, high)
     }
 
+    /// Reloj de la aurora a saltos de 1/8: las cortinas se mueven "de a dos", como en el
+    /// pixel art, y no titilan de un cuadro al otro.
+    fn stepped_flow(&self) -> f32 {
+        (self.flow * 8.0).floor() / 8.0
+    }
+
+    /// Cielo de noche en franjas, estrellas de un px en tres brillos (unas pocas en cruz) y
+    /// las cortinas de la aurora: rayos de 2 px, el borde de abajo encendido y la luz que se
+    /// apaga hacia arriba en escalones. Al final, todo el cielo a escalones fijos de color.
     fn draw_sky(&self, canvas: &mut Canvas, hz: f32, pal: &Palette) {
         let (w, h) = (canvas.w, canvas.px_h() as f32);
         let atm = self.scenery.atmosphere();
         // Siempre de noche: con ánimos de día, apenas un azul más claro.
-        let top = Rgb(0.01, 0.02, 0.06).mix(Rgb(0.04, 0.07, 0.16), atm.daylight * 0.6);
-        let low = Rgb(0.03, 0.06, 0.12).mix(Rgb(0.12, 0.16, 0.28), atm.daylight * 0.6);
-        canvas.clear(|_, y| top.mix(low, (y as f32 / hz).min(1.0)).mix(pal.bg_bottom, 0.05));
-        // Estrellas.
-        let visible = 1.0 - 0.8 * atm.clouds;
+        let day = (atm.daylight * 4.0).round() / 4.0;
+        let top = Rgb(0.01, 0.02, 0.06).mix(Rgb(0.04, 0.07, 0.16), day * 0.6);
+        let low = Rgb(0.03, 0.06, 0.12).mix(Rgb(0.12, 0.16, 0.28), day * 0.6);
+        let bands = 7.0;
+        canvas.clear(|x, y| {
+            let row = (y as f32 / hz * bands).floor();
+            let seam = (1.4 * (x as f32 * 0.08 + row * 1.9).sin()).round();
+            let band = ((y as f32 + seam) / hz * bands).floor().clamp(0.0, bands - 1.0);
+            top.mix(low, band / (bands - 1.0)).mix(pal.bg_bottom, 0.05)
+        });
+
+        // Estrellas: la mayoría de un px; una de cada veinte, en cruz. Titilan a saltos.
+        let visible = held(1.0 - 0.8 * atm.clouds);
+        let blink = (self.time * 3.0) as u32;
         for i in 0..(w as u32 * 2) {
             let hash = i.wrapping_mul(2_654_435_761);
-            let (x, y) = ((hash % 997) as f32 / 997.0 * w as f32, ((hash >> 12) % 991) as f32 / 991.0 * hz * 0.9);
-            let twinkle = 0.5 + 0.5 * (self.time * (0.7 + (hash % 5) as f32 * 0.25) + i as f32).sin();
-            canvas.glow(x as i32, y as i32, Rgb::WHITE, 0.28 * visible * twinkle * ((hash >> 20) % 3) as f32 / 2.0);
+            let (x, y) = (((hash % 997) as f32 / 997.0 * w as f32) as i32, (((hash >> 12) % 991) as f32 / 991.0 * hz * 0.9) as i32);
+            let level = (hash >> 20) % 3;
+            if level == 0 {
+                continue;
+            }
+            let dim = blink.wrapping_add(i * 7).is_multiple_of(11);
+            let k = visible * if dim { 0.12 } else { 0.18 * level as f32 };
+            canvas.glow(x, y, Rgb::WHITE, k);
+            if hash % 20 == 0 && !dim {
+                for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    canvas.glow(x + dx, y + dy, Rgb::WHITE, k * 0.45);
+                }
+            }
         }
-        // Cortinas: tres bandas que ondulan; rayos verticales y un borde inferior brillante.
+
         let power = self.strength();
         if power > 0.01 {
             let (low_c, high_c) = self.colors(pal);
             let b = &self.bands;
-            let (t, sd) = (self.flow, self.seed);
+            let (t, sd) = (self.stepped_flow(), self.seed);
+            let (bass, treble, corona) = (held(b.bass), held(b.treble), held(self.corona));
+            let power = held(power);
             for x in 0..w {
                 let u = x as f32 / w as f32;
-                let sway = (0.03 + 0.05 * b.bass) * (u * 2.0 + t * 0.4).sin();
-                let ripple = 0.012 * b.treble * (u * 60.0 + t * 6.0).sin();
+                // Los rayos van de a dos columnas: grupos, no puntos sueltos.
+                let ur = (x / 2 * 2) as f32 / w as f32;
+                let sway = (0.03 + 0.05 * bass) * (u * 2.0 + t * 0.4).sin();
+                let ripple = 0.012 * treble * (u * 60.0 + t * 6.0).sin();
                 for (k, (base, depth, weight)) in [(0.34f32, 0.42f32, 1.0f32), (0.22, 0.30, 0.55), (0.46, 0.26, 0.40)].into_iter().enumerate() {
                     let k = k as f32;
                     // Pliegues: el borde de abajo sube y baja como una cinta.
                     let edge = base + sway + ripple + 0.09 * (u * (2.2 + 0.7 * k) + t * (0.25 + 0.1 * k) + sd + k * 2.0).sin()
                         + 0.035 * (u * 7.0 - t * 0.6 + k).sin();
-                    let rays = 0.55 + 0.45 * ((u * (70.0 + 20.0 * k) + (u * 7.0 + t).sin() * 4.0).sin()).powi(2);
-                    let flare = 1.0 + 1.2 * self.corona * (u * 5.0 + t * 2.0 + k).sin().max(0.0);
-                    let edge_px = edge * hz * 1.3;
-                    let top_px = (edge - depth * (0.6 + 0.4 * rays)) * hz * 1.3;
+                    let rays = 0.55 + 0.45 * ((ur * (70.0 + 20.0 * k) + (ur * 7.0 + t).sin() * 4.0).sin()).powi(2);
+                    let rays = (rays * 4.0).round() / 4.0;
+                    let flare = 1.0 + 1.2 * corona * (u * 5.0 + t * 2.0 + k).sin().max(0.0);
+                    let edge_px = (edge * hz * 1.3).round();
+                    let top_px = ((edge - depth * (0.6 + 0.4 * rays)) * hz * 1.3).round();
                     for y in top_px.max(0.0) as i32..(edge_px as i32).min(hz as i32) {
+                        // Cuatro escalones de abajo hacia arriba; los dos px del borde, más.
                         let v = ((y as f32 - top_px) / (edge_px - top_px).max(1.0)).clamp(0.0, 1.0);
-                        // Más intensa en el borde de abajo, que se desvanece hacia arriba.
-                        let fall = v.powf(2.2);
-                        let color = high_c.mix(low_c, v.powf(0.6));
-                        canvas.glow(x as i32, y, color, power * weight * rays * flare * fall * 0.55);
+                        let step = (v * 4.0).floor().min(3.0) / 3.0;
+                        let rim = y as f32 >= edge_px - 2.0;
+                        let fall = if rim { 1.25 } else { step.powf(2.2) };
+                        let color = high_c.mix(low_c, step.powf(0.6));
+                        let light = power * weight * rays * flare * fall * 0.55;
+                        canvas.glow(x as i32, y, if rim { low_c.mix(Rgb::WHITE, 0.2) } else { color }, (light / 0.04).floor() * 0.04);
                     }
                 }
             }
         }
-        // Estrellas fugaces.
+
+        // Estrellas fugaces: una cabeza blanca y una cola de px en tres tonos.
         for s in &self.shooting {
             let t = s.age / 1.2;
-            for k in 0..10 {
+            for k in (0..10).rev() {
                 let back = k as f32 * 0.012;
-                let (x, y) = ((s.x + t * 0.25 - back) * w as f32, (s.y + t * 0.10 - back * 0.4) * h);
-                if y < hz {
-                    canvas.dot_over((x * 2.0) as i32, (y * 2.0) as i32, Rgb::WHITE, (1.0 - t) * (1.0 - k as f32 / 10.0));
+                let (x, y) = (((s.x + t * 0.25 - back) * w as f32).round() as i32, ((s.y + t * 0.10 - back * 0.4) * h).round() as i32);
+                if (y as f32) < hz {
+                    let tone = [1.0, 0.7, 0.45, 0.25][(k as usize * 4 / 10).min(3)];
+                    canvas.glow(x, y, Rgb::WHITE, ((1.0 - t) * tone * 3.0).ceil() / 3.0);
+                }
+            }
+        }
+
+        let sky_rows = (hz as usize).min(canvas.px_h()) * canvas.w;
+        for c in &mut canvas.pixels_mut()[..sky_rows] {
+            *c = c.posterize();
+        }
+    }
+
+    /// Montañas del otro lado del lago: unas pocas cumbres de laderas rectas; la cara que
+    /// mira a la izquierda (de donde viene la luz) un tono más clara, la nieve de arriba con
+    /// el borde serruchado, y al pie un borde de bosque chico.
+    fn draw_mountains(&self, canvas: &mut Canvas, hz: f32, glow: Rgb) {
+        let (w, h) = (canvas.w, canvas.px_h() as f32);
+        let lit = held(self.strength().min(1.0));
+        let shade = Rgb(0.07, 0.09, 0.15);
+        let face = Rgb(0.12, 0.15, 0.24).mix(glow, 0.10 * lit);
+        let cap = Rgb(0.26, 0.31, 0.44).mix(glow, 0.15 * lit);
+        let cap_shade = Rgb(0.17, 0.21, 0.31).mix(glow, 0.08 * lit);
+        let sd = self.seed as u32;
+        let peaks: Vec<(f32, f32)> = (0..6)
+            .map(|i| ((i as f32 + 0.2 + 0.6 * hash(sd, i)) / 6.0 * w as f32, h * (0.08 + 0.13 * hash(sd, i + 10))))
+            .collect();
+        let height = |x: f32| peaks.iter().map(|&(px, ph)| ph - (x - px).abs() * 0.9).fold(h * 0.03, f32::max);
+        for x in 0..w {
+            let xf = x as f32;
+            let peak = height(xf).round();
+            let top = (hz - peak) as i32;
+            let west = height(xf + 1.0) < height(xf - 1.0);
+            // La nieve baja hasta un tercio de la cumbre, con el borde de a 2 px.
+            let snowline = top + ((peak * 0.35) + 2.0 * hash(x as u32 / 2, sd + 3)).round() as i32;
+            for y in top.max(0)..hz as i32 {
+                let c = match (y < snowline && peak > h * 0.06, west) {
+                    (true, true) => cap,
+                    (true, false) => cap_shade,
+                    (false, true) => face,
+                    (false, false) => shade,
+                };
+                canvas.solid(x as i32, y, c);
+            }
+            let k = hash(x as u32 / 2, 31);
+            if k > 0.4 {
+                for y in (hz as i32 - 1 - (k * 2.0) as i32)..hz as i32 {
+                    canvas.solid(x as i32, y, Rgb(0.02, 0.035, 0.06));
                 }
             }
         }
     }
 
-    fn draw_land(&self, canvas: &mut Canvas, hz: f32, pal: &Palette) {
+    /// El lago congelado: refleja el cielo (estirado y apagado), con vetas de hielo de un px
+    /// y un borde claro donde el hielo toca la orilla de enfrente.
+    fn draw_lake(&self, canvas: &mut Canvas, hz: f32) {
         let (w, h) = (canvas.w, canvas.px_h());
-        // Cerros nevados del otro lado.
-        let snow = Rgb(0.12, 0.15, 0.24);
-        for x in 0..w {
-            let u = x as f32 / w as f32;
-            let top = hz - (0.06 + 0.05 * (u * 6.0 + 0.7).sin() * (u * 2.3).cos() + 0.02 * (u * 17.0).sin()) * h as f32;
-            for y in top as i32..hz as i32 {
-                canvas.paint(x as i32, y, snow.scale(1.0 - 0.3 * ((y as f32 - top) / (hz - top).max(1.0))), 1.0);
-            }
-        }
-        // Lago congelado: refleja la aurora, apagada y estirada.
+        let ice = Rgb(0.06, 0.09, 0.15);
         for y in hz as usize..h {
             let depth = y as f32 - hz;
+            let streak = hash(y as u32, 7);
+            let (from, len) = ((hash(y as u32, 8) * w as f32) as i32, (w as f32 * (0.1 + 0.3 * hash(y as u32, 9))) as i32);
             for x in 0..w {
                 let src = canvas.pixel(x as i32, (hz - 1.0 - depth * 1.6).max(0.0) as i32).unwrap_or(Rgb::BLACK);
-                let ice = Rgb(0.06, 0.09, 0.15).mix(src, 0.45).add(Rgb::WHITE, 0.03 * ((x as f32 * 0.7 + depth * 3.1).sin() > 0.97) as u8 as f32);
-                canvas.paint(x as i32, y as i32, ice, 1.0);
+                let mut c = ice.mix(src, 0.30);
+                if depth < 1.0 {
+                    c = c.add(Rgb::WHITE, 0.10);
+                } else if streak < 0.22 && (x as i32 - from).rem_euclid(w as i32) < len {
+                    c = c.add(Rgb::WHITE, 0.05);
+                }
+                canvas.solid(x as i32, y as i32, c.posterize());
             }
         }
-        // Orilla con pinos y una cabaña con la ventana encendida.
-        let (wf, hf) = (w as f32, h as f32);
-        let shore = hz + (hf - hz) * 0.55;
-        let dark = Rgb(0.01, 0.015, 0.03);
-        for x in 0..(wf * 0.45) as i32 {
-            let top = shore - (1.0 - x as f32 / (wf * 0.45)).powf(0.5) * (hf - hz) * 0.25;
-            for y in top as i32..h as i32 {
-                canvas.solid(x, y, dark);
+    }
+
+    /// La orilla de este lado: nieve en tres tonos (teñida por la aurora), pinos con nieve en
+    /// las ramas, y la cabaña con su ventana encendida, que alumbra la nieve en escalones y
+    /// echa humo por la chimenea.
+    fn draw_shore(&self, canvas: &mut Canvas, hz: f32, pal: &Palette, glow: Rgb) {
+        let (w, h) = (canvas.w as f32, canvas.px_h() as f32);
+        let lit = held(self.strength().min(1.0));
+        let snow = |i: usize| SNOW[i.min(3)].mix(glow, 0.10 * lit);
+        let shore = (hz + (h - hz) * 0.55).round();
+        let span = w * 0.45;
+        let ground = |x: f32| (shore - (1.0 - (x / span).clamp(0.0, 1.0)).powf(0.5) * (h - hz) * 0.25).round();
+
+        // Ventana: su luz cae sobre la nieve en escalones.
+        let cx = (w * 0.22).round();
+        let base = ground(cx);
+        let window = Rgb(1.0, 0.72, 0.38).mix(pal.accent, 0.2);
+        let warm = held(self.presence() * (0.7 + 0.3 * self.beat_pulse));
+        let pool = |x: f32, y: f32| {
+            let d = ((x - cx - 2.0) / (h * 0.22)).hypot((y - base) / (h * 0.08));
+            ((1.0 - d).max(0.0) * warm * 2.6).floor().min(2.0) as usize
+        };
+
+        for x in 0..(span as i32 + 1) {
+            let top = ground(x as f32) as i32;
+            for y in top..h as i32 {
+                let from_top = y - top;
+                let steps = pool(x as f32, y as f32);
+                // Ondas del viento en la nieve: una fila más oscura cada cuatro.
+                let drift = (y + (1.5 * (x as f32 * 0.19).sin()).round() as i32).rem_euclid(4) == 0;
+                let i = if from_top == 0 { 3 } else if from_top < 3 { 2 } else { 1 - usize::from(drift) };
+                canvas.solid(x, y, snow(i + steps).add(window, 0.06 * steps as f32));
             }
         }
+        // Pinos con nieve: el borde de cada piso, blanco; el cuerpo, casi negro.
         for (i, u) in [0.03f32, 0.09, 0.14, 0.31, 0.38].into_iter().enumerate() {
-            let x = u * wf;
-            let tall = (hf * (0.16 + 0.04 * (i % 3) as f32)).max(4.0);
-            let base = shore - (1.0 - u / 0.45).powf(0.5) * (hf - hz) * 0.25;
-            for j in 0..tall as i32 {
-                let v = j as f32 / tall;
-                let half = (v * tall * 0.28 * (0.6 + 0.4 * (v * 4.0).fract())).max(0.5);
-                for dx in -(half as i32)..=half as i32 {
-                    canvas.solid(x as i32 + dx, (base - tall) as i32 + j, dark);
+            let x = (u * w).round();
+            let tall = (h * (0.16 + 0.04 * (i % 3) as f32)).max(4.0).round();
+            let foot = ground(x);
+            draw_snowy_pine(canvas, x, foot, tall, 3.0 + (i % 2) as f32, &snow);
+        }
+        // La cabaña: techo nevado, troncos en dos tonos, puerta y ventana.
+        let wall_w = (h * 0.075).round().max(3.0);
+        let wall_h = (h * 0.06).round().max(2.0);
+        let roof_h = (wall_w * 0.6).round().max(2.0);
+        let logs = [Rgb(0.10, 0.06, 0.05), Rgb(0.16, 0.10, 0.07)];
+        for j in 0..wall_h as i32 {
+            for dx in -(wall_w as i32)..=wall_w as i32 {
+                let steps = pool(cx + dx as f32, base - j as f32);
+                canvas.solid(cx as i32 + dx, base as i32 - 1 - j, logs[(j % 2) as usize].add(window, 0.05 * steps as f32));
+            }
+        }
+        let roof_base = base - 1.0 - wall_h;
+        for j in 0..roof_h as i32 {
+            let half = wall_w + 1.0 - j as f32 * (wall_w + 1.0) / roof_h;
+            for dx in -(half.round() as i32)..=half.round() as i32 {
+                let edge = j == 0;
+                canvas.solid(cx as i32 + dx, roof_base as i32 - j, if edge { snow(1) } else { snow(3 - usize::from(j == 1)) });
+            }
+        }
+        // Chimenea y humo: bocanadas que suben a saltos.
+        let chimney = (cx + wall_w * 0.5).round() as i32;
+        for j in 0..2 {
+            canvas.solid(chimney, roof_base as i32 - roof_h as i32 + 1 - j, logs[0]);
+        }
+        let puff_t = (self.time * 8.0).floor() / 8.0;
+        for p in 0..4 {
+            let age = (puff_t * 0.35 + p as f32 * 0.25).fract();
+            let (px, py) = (chimney as f32 + 1.0 + age * 4.0, roof_base - roof_h - 1.0 - age * h * 0.12);
+            let r = 0.5 + age * 1.5;
+            for dy in -(r as i32)..=r as i32 {
+                for dx in -(r as i32)..=r as i32 {
+                    if (dx * dx + dy * dy) as f32 <= r * r + 0.5 {
+                        canvas.blend(px as i32 + dx, py as i32 + dy, Rgb(0.42, 0.45, 0.55), ((1.0 - age) * 3.0).ceil() / 3.0 * 0.35);
+                    }
                 }
             }
         }
-        let (cx, cbase) = (wf * 0.22, shore - (1.0 - 0.22f32 / 0.45).powf(0.5) * (hf - hz) * 0.25);
-        let s = (hf * 0.03).clamp(1.0, 3.0);
-        let cabin = Rgb(0.03, 0.025, 0.03);
-        for j in 0..(4.0 * s) as i32 {
-            let roof = j < (1.6 * s) as i32;
-            let half = if roof { (j as f32 + 1.0) * 1.6 } else { 3.2 * s };
-            for dx in -(half as i32)..=half as i32 {
-                canvas.solid(cx as i32 + dx, (cbase - 4.0 * s) as i32 + j, cabin);
+        // Puerta y ventana (con su cruz).
+        for j in 0..(wall_h as i32 - 1).max(1) {
+            canvas.solid(cx as i32 - wall_w as i32 + 2, base as i32 - 1 - j, Rgb(0.05, 0.03, 0.03));
+        }
+        let (wx, wy) = (cx as i32 + (wall_w * 0.4) as i32, base as i32 - 1 - (wall_h as i32 + 1) / 2);
+        for (dx, dy) in [(0, 0), (1, 0), (0, -1), (1, -1)] {
+            canvas.solid(wx + dx, wy + dy, window.scale(0.55 + 0.45 * warm));
+        }
+        for ring in 1..=2 {
+            for dy in -2 - ring..=1 + ring {
+                for dx in -1 - ring * 2..=2 + ring * 2 {
+                    canvas.glow(wx + dx, wy + dy, window, 0.04 * warm);
+                }
             }
         }
-        let window = Rgb(1.0, 0.72, 0.38).mix(pal.accent, 0.2);
-        let lit = self.presence() * (0.7 + 0.3 * self.beat_pulse);
-        let (wx, wy) = (cx as i32 + s as i32, (cbase - 1.6 * s) as i32);
-        canvas.solid(wx, wy, window.scale(lit));
-        for dy in -4i32..=4 {
-            for dx in -7i32..=7 {
-                let d2 = (dx * dx) as f32 / 3.0 + (dy * dy) as f32;
-                canvas.glow(wx + dx, wy + dy, window, 0.10 * lit * (-d2 / 7.0).exp());
+
+        // Adelante a la derecha, un banco de nieve con dos pinos en sombra que enmarcan.
+        let bank = |x: f32| (h - (h - hz) * 0.32 * (1.0 - ((w - x) / (w * 0.24)).clamp(0.0, 1.0).powi(2)).sqrt()).round();
+        for x in (w * 0.76) as i32..w as i32 {
+            let top = bank(x as f32) as i32;
+            for y in top..h as i32 {
+                canvas.solid(x, y, snow(if y == top { 2 } else { 0 }));
             }
+        }
+        let dark = |i: usize| SNOW[0].scale(0.35 + 0.25 * i.min(2) as f32);
+        for (u, tall) in [(0.90f32, 0.52f32), (0.975, 0.68)] {
+            let x = (u * w).round();
+            draw_snowy_pine(canvas, x, bank(x), (tall * h).round(), 5.0, &dark);
         }
     }
 }
@@ -267,12 +464,21 @@ impl Scene for Aurora {
     }
 
     fn draw(&self, canvas: &mut Canvas, pal: &Palette) {
-        let hz = (canvas.px_h() as f32 * HORIZON).floor().max(1.0);
-        self.draw_sky(canvas, hz, pal);
-        self.draw_land(canvas, hz, pal);
         let (w, h) = (canvas.w as f32, canvas.px_h() as f32);
+        if w < 1.0 || h < 2.0 {
+            return;
+        }
+        let hz = (h * HORIZON).floor().max(1.0);
+        let (glow, _) = self.colors(pal);
+        self.draw_sky(canvas, hz, pal);
+        self.draw_mountains(canvas, hz, glow);
+        self.draw_lake(canvas, hz);
+        self.draw_shore(canvas, hz, pal, glow);
+        // Nieve: copos de un px; los de cerca (los más rápidos) más claros.
+        let flake = Rgb(0.92, 0.95, 1.0);
         for fl in &self.flakes {
-            canvas.dot_over((fl.x * w * 2.0) as i32, (fl.y * h * 2.0) as i32, Rgb(0.92, 0.95, 1.0), 0.85);
+            let (x, y) = ((fl.x * w).round() as i32, (fl.y * h).round() as i32);
+            canvas.blend(x, y, flake, if fl.speed > 0.06 { 0.85 } else { 0.45 });
         }
     }
 

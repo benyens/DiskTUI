@@ -5,6 +5,11 @@
 //! los clímax encienden todo con bioluminiscencia y hacen cruzar un cardumen. De día entra
 //! luz desde la superficie; de noche, solo brillan los animales. El ánimo de la canción
 //! decide cuánta luz hay y qué tan agitada está el agua ([`Scenery`], sin dibujar su cielo).
+//!
+//! Dibujada como pixel art (método pixelcore): el agua en franjas que oscurecen con la
+//! profundidad, un arrecife lejano en neblina, rocas y corales con la luz de arriba en
+//! escalones (y cáusticas que se corren a saltos), algas que se mecen de a px, y adelante
+//! rocas oscuras que enmarcan. Lo lejano se funde con el color del agua a su altura.
 
 use std::f32::consts::TAU;
 
@@ -16,11 +21,52 @@ use crate::plant::{Rng, smoothstep};
 use crate::scene::{Frame, Scene};
 use crate::scenery::Scenery;
 
+fn hash(a: u32, b: u32) -> f32 {
+    let mut h = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77).rotate_left(13);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xC2B2_AE35);
+    h ^= h >> 16;
+    h as f32 / u32::MAX as f32
+}
+
+/// Ruido suave en una dimensión, 0..1.
+fn noise(x: f32, seed: u32) -> f32 {
+    let i = x.floor();
+    let f = x - i;
+    let f = f * f * (3.0 - 2.0 * f);
+    let (a, b) = (hash(i as i32 as u32, seed), hash((i as i32 + 1) as u32, seed));
+    a + (b - a) * f
+}
+
+/// Escalones de color, más finos en lo oscuro (en raíz cuadrada): 18 por canal.
+fn posterize(c: Rgb) -> Rgb {
+    let q = |v: f32| ((v.clamp(0.0, 1.0).sqrt() * 18.0).round() / 18.0).powi(2);
+    Rgb(q(c.0), q(c.1), q(c.2))
+}
+
+/// Intensidades que siguen a la música, en escalones de 1/24.
+fn held(v: f32) -> f32 {
+    (v * 24.0).round() / 24.0
+}
+
 const MAX_JELLIES: usize = 6;
 const MAX_BUBBLES: usize = 160;
-/// Alto del fondo de arena, en píxeles.
-const SAND: usize = 4;
 const SCHOOL_TIME: f32 = 6.0;
+/// Dónde empieza el fondo de arena, como fracción del alto.
+const FLOOR: f32 = 0.87;
+/// Franjas del agua, de la superficie al fondo.
+const WATER_BANDS: f32 = 9.0;
+
+const fn hex(c: u32) -> Rgb {
+    Rgb(((c >> 16) & 0xff) as f32 / 255.0, ((c >> 8) & 0xff) as f32 / 255.0, (c & 0xff) as f32 / 255.0)
+}
+
+/// Rampas de oscuro a claro, con la luz del día; de noche se hunden en el color del agua.
+const STONE: [Rgb; 4] = [hex(0x121a22), hex(0x223240), hex(0x3a5060), hex(0x5c7884)];
+const SAND: [Rgb; 4] = [hex(0x3a3324), hex(0x5c5036), hex(0x857450), hex(0xb09c6c)];
+const KELP: [Rgb; 4] = [hex(0x0f2a1c), hex(0x1c4428), hex(0x2e6634), hex(0x4c8a44)];
 
 struct Jelly {
     /// Posición como fracción del ancho y del alto; `y` = 0 arriba.
@@ -34,6 +80,36 @@ struct Jelly {
     squeeze: f32,
     hue: f32,
     drift: f32,
+}
+
+/// Una roca del fondo: un montículo de borde irregular, cada una con su receta.
+struct Rock {
+    x: f32,
+    /// Medio ancho como fracción del ancho; alto como fracción del alto.
+    width: f32,
+    height: f32,
+    seed: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CoralKind {
+    /// Ramas que se abren, con las puntas claras.
+    Branch,
+    /// Cúpula con surcos.
+    Brain,
+    /// Tubos con la boca oscura.
+    Tube,
+    /// Tentáculos cortos que se mecen con el pulso (y brillan de noche).
+    Anemone,
+}
+
+struct Coral {
+    x: f32,
+    kind: CoralKind,
+    size: f32,
+    /// Qué color de la carátula usa.
+    role: u8,
+    seed: u32,
 }
 
 struct Bubble {
@@ -59,6 +135,8 @@ pub struct Reef {
     /// Canción nueva: las medusas bajan y se apagan.
     sinking: Option<f32>,
     weeds: Vec<(f32, f32)>,
+    rocks: Vec<Rock>,
+    corals: Vec<Coral>,
 }
 
 impl Reef {
@@ -79,6 +157,8 @@ impl Reef {
             school_dir: 1.0,
             sinking: None,
             weeds: Vec::new(),
+            rocks: Vec::new(),
+            corals: Vec::new(),
         };
         reef.populate();
         reef
@@ -99,6 +179,24 @@ impl Reef {
             })
             .collect();
         self.weeds = (0..14).map(|_| (rng.range(0.02, 0.98), rng.range(0.10, 0.30))).collect();
+        self.rocks = (0..5)
+            .map(|i| Rock {
+                x: (i as f32 + rng.range(0.15, 0.85)) / 5.0,
+                width: rng.range(0.05, 0.10),
+                height: rng.range(0.05, 0.11),
+                seed: (rng.next() * 1e6) as u32,
+            })
+            .collect();
+        let kinds = [CoralKind::Branch, CoralKind::Brain, CoralKind::Tube, CoralKind::Anemone];
+        self.corals = (0..10)
+            .map(|i| Coral {
+                x: (i as f32 + rng.range(0.1, 0.9)) / 10.0,
+                kind: kinds[(rng.next() * 4.0) as usize % 4],
+                size: rng.range(0.7, 1.3),
+                role: (rng.next() * 3.0) as u8,
+                seed: (rng.next() * 1e6) as u32,
+            })
+            .collect();
         self.bubbles.clear();
     }
 
@@ -152,8 +250,10 @@ impl Reef {
             j.vy *= 1.0 - 1.2 * dt;
             j.y += j.vy * dt;
             j.x += dt * (0.010 * (time * 0.3 + j.drift).sin() + 0.02 * storm * (time * 0.7 + j.drift).cos());
-            if j.y < 0.24 {
-                j.y = 0.24;
+            // Cada una tiene su techo: no se juntan todas en una fila bajo la superficie.
+            let ceiling = if i == 0 { 0.24 } else { 0.24 + 0.22 * j.drift / TAU };
+            if j.y < ceiling {
+                j.y = ceiling;
                 j.vy = j.vy.abs() * 0.3;
             }
             // Sin música no se hunden más allá del fondo.
@@ -191,132 +291,441 @@ impl Reef {
         self.scenery.update(dt, b, Some(self.progress), f.playing, 1.0, &[]);
     }
 
-    fn draw_water(&self, canvas: &mut Canvas, pal: &Palette) {
+    /// El agua de este cuadro: colores, luz y dónde está el fondo.
+    fn sea(&self, h: f32, pal: &Palette) -> Sea {
+        let atm = self.scenery.atmosphere();
+        let day = (atm.daylight * 4.0).round() / 4.0;
+        let light = day * (1.0 - 0.6 * atm.storm) + 0.15 * atm.moon * (1.0 - day);
+        Sea {
+            top: Rgb(0.02, 0.06, 0.14).mix(Rgb(0.10, 0.45, 0.62), day).mix(pal.bg_top, 0.10),
+            deep: Rgb(0.00, 0.01, 0.04).mix(Rgb(0.02, 0.14, 0.28), day),
+            h,
+            floor: (h * FLOOR).round(),
+            light: (light * 4.0).round() / 4.0,
+            night: 1.0 - day,
+            t: (self.time * 8.0).floor() / 8.0,
+            glow: held(self.glow),
+            tint: pal.petal.scale(0.25),
+        }
+    }
+
+    /// Dónde está la arena en `x` (px): ondula apenas.
+    fn ground(&self, x: f32, sea: &Sea) -> f32 {
+        sea.floor + (2.0 * noise(x * 0.04, 77)).round()
+    }
+
+    /// Lo alto de una roca en `x`, si la roca está ahí.
+    fn rock_top(&self, r: &Rock, x: f32, w: f32, sea: &Sea) -> Option<f32> {
+        let (cx, rw) = (r.x * w, (r.width * w).max(2.0));
+        let u = (x - cx) / rw;
+        if u.abs() >= 1.0 {
+            return None;
+        }
+        let bump = 0.85 + 0.3 * noise(x * 0.2, r.seed);
+        Some((self.ground(x, sea) + 1.0 - r.height * sea.h * (1.0 - u * u).sqrt() * bump).round())
+    }
+
+    /// Dónde se apoya algo en `x`: arriba de la roca que haya, o en la arena.
+    fn support(&self, x: f32, w: f32, sea: &Sea) -> f32 {
+        self.rocks.iter().filter_map(|r| self.rock_top(r, x, w, sea)).fold(self.ground(x, sea), f32::min)
+    }
+
+    /// El agua en franjas que oscurecen con la profundidad; los rayos de luz desde la
+    /// superficie, franjas inclinadas en escalones que se mecen a saltos; arriba, la
+    /// superficie ondulada con su borde encendido.
+    fn draw_water(&self, canvas: &mut Canvas, sea: &Sea, pal: &Palette) {
         let (w, h) = (canvas.w as f32, canvas.px_h() as f32);
         let atm = self.scenery.atmosphere();
-        let day = atm.daylight;
-        let top = Rgb(0.02, 0.06, 0.14).mix(Rgb(0.10, 0.45, 0.62), day).mix(pal.bg_top, 0.10);
-        let deep = Rgb(0.00, 0.01, 0.04).mix(Rgb(0.02, 0.14, 0.28), day);
-        let glow = self.glow;
-        let tint = pal.petal.scale(0.25);
-        canvas.clear(|_, y| top.mix(deep, (y as f32 / h).powf(0.8)).add(tint, 0.04 * glow));
-
-        // Rayos de luz desde la superficie, que se mecen; con tormenta, titilan.
-        let light = day * (1.0 - 0.6 * atm.storm) + 0.15 * atm.moon * (1.0 - day);
-        if light > 0.02 {
-            let flicker = 1.0 - 0.5 * atm.storm * (0.5 + 0.5 * (self.time * 7.0).sin());
-            let ray_color = Rgb(0.85, 0.95, 1.0).mix(pal.petal_light, 0.15);
-            for y in 0..h as usize {
+        canvas.clear(|x, y| {
+            let row = (y as f32 / sea.floor.max(1.0) * WATER_BANDS).floor();
+            let seam = (1.2 * (x as f32 * 0.08 + row * 2.1).sin()).round();
+            sea.water(y as f32 + seam)
+        });
+        if sea.light > 0.02 {
+            let flicker = if atm.storm > 0.3 && (sea.t * 7.0).sin() > 0.3 { 0.5 } else { 1.0 };
+            let ray = Rgb(0.85, 0.95, 1.0).mix(pal.petal_light, 0.15);
+            for y in 0..sea.floor as i32 {
                 let v = y as f32 / h;
-                for x in 0..canvas.w {
-                    let u = x as f32 / w;
-                    let slant = u + v * 0.25;
-                    let rays = (slant * 9.0 + (self.time * 0.25).sin() * 0.6).sin() * (slant * 23.0 - self.time * 0.4).sin();
-                    let k = smoothstep(0.35, 1.0, rays) * (1.0 - v).powf(1.6) * 0.18 * light * flicker;
-                    if k > 0.003 {
-                        canvas.glow(x as i32, y as i32, ray_color, k);
+                for x in 0..canvas.w as i32 {
+                    let slant = x as f32 / w + v * 0.25;
+                    let rays = (slant * 9.0 + (sea.t * 0.25).sin() * 0.6).sin() * (slant * 23.0 - sea.t * 0.4).sin();
+                    let k = smoothstep(0.35, 1.0, rays) * (1.0 - v).powf(1.6) * 0.18 * sea.light * flicker;
+                    let k = (k / 0.035).floor() * 0.035;
+                    if k > 0.0 {
+                        canvas.glow(x, y, ray, k);
+                    }
+                }
+            }
+        }
+        let ripple = 0.6 + 2.0 * atm.wind + 2.0 * atm.storm;
+        let surface = sea.top.mix(Rgb(0.7, 0.85, 0.95), 0.18 + 0.3 * sea.light);
+        let edge = surface.mix(Rgb::WHITE, 0.1 + 0.25 * sea.light);
+        for x in 0..canvas.w as i32 {
+            let y = (1.0 + ripple * 0.5 * (1.0 + (x as f32 * 0.21 + sea.t * 1.7).sin())).round() as i32;
+            for yy in 0..y {
+                canvas.blend(x, yy, surface, 1.0);
+            }
+            canvas.blend(x, y, edge, 1.0);
+        }
+    }
+
+    /// El arrecife lejano: siluetas de roca con agujas, casi del color del agua; la cresta,
+    /// un tono más clara (le da la luz de arriba).
+    fn draw_far_reef(&self, canvas: &mut Canvas, sea: &Sea) {
+        let seed = self.rocks.first().map(|r| r.seed).unwrap_or(1);
+        for x in 0..canvas.w as i32 {
+            let xf = x as f32;
+            let spire = ((noise(xf * 0.09, seed + 3) - 0.62) * 2.6).max(0.0);
+            let top = (sea.floor - sea.h * (0.07 + 0.11 * noise(xf * 0.025, seed) + 0.14 * spire)).round() as i32;
+            for y in top.max(0)..=sea.floor as i32 {
+                canvas.blend(x, y, sea.lit(&STONE, if y == top { 2 } else { 1 }, y as f32, 0.62), 1.0);
+            }
+        }
+    }
+
+    /// La arena con sus ondas y las rocas del fondo: arriba la luz (y las cáusticas, que se
+    /// corren a saltos), del lado de la sombra un escalón menos, y una fila de contacto oscura.
+    fn draw_floor(&self, canvas: &mut Canvas, sea: &Sea) {
+        let w = canvas.w as f32;
+        let ph = canvas.px_h() as i32;
+        for x in 0..canvas.w as i32 {
+            let g = self.ground(x as f32, sea) as i32;
+            for y in g..ph {
+                let depth = y - g;
+                let ripple = (y + (1.5 * (x as f32 * 0.23).sin()).round() as i32).rem_euclid(4) == 0;
+                let mut i = if depth == 0 { 3 } else if depth < 3 { 2 } else { 1 };
+                if ripple && depth > 0 {
+                    i -= 1;
+                }
+                if depth < 6 && sea.caustic(x as f32, y as f32) {
+                    i += 1;
+                }
+                canvas.blend(x, y, sea.lit(&SAND, i, y as f32, 0.12), 1.0);
+            }
+        }
+        for r in &self.rocks {
+            let (cx, rw) = (r.x * w, (r.width * w).max(2.0));
+            for x in (cx - rw).floor() as i32..=(cx + rw).ceil() as i32 {
+                let Some(top) = self.rock_top(r, x as f32, w, sea) else { continue };
+                let (top, bottom) = (top as i32, self.ground(x as f32, sea) as i32 + 1);
+                let shade = (x as f32 - cx) / rw > 0.5;
+                for y in top..=bottom {
+                    let from_top = y - top;
+                    let mut i = if from_top < 2 { 3 } else if y * 2 < top + bottom { 2 } else { 1 };
+                    if shade && from_top >= 2 {
+                        i -= 1;
+                    }
+                    if from_top < 3 && sea.caustic(x as f32, y as f32) {
+                        i = 3;
+                    }
+                    if y == bottom {
+                        i = 0;
+                    }
+                    canvas.blend(x, y, sea.lit(&STONE, i, y as f32, 0.15), 1.0);
+                }
+            }
+        }
+    }
+
+    /// Algas: un tallo de un px con hojas de dos px a los lados y la punta encendida; se
+    /// mecen de a px con el pulso. Una de cada tres, más atrás, con más neblina.
+    fn draw_kelp(&self, canvas: &mut Canvas, sea: &Sea, pal: &Palette) {
+        let w = canvas.w as f32;
+        let atm = self.scenery.atmosphere();
+        let sway = held(0.6 + 0.8 * self.bands.level + 1.2 * atm.wind);
+        let beat = held(self.beat_pulse);
+        let grow = 0.6 + 0.4 * smoothstep(0.0, 0.3, self.progress);
+        for (i, (x, tall)) in self.weeds.iter().enumerate() {
+            let haze = if i % 3 == 0 { 0.45 } else { 0.1 };
+            let tone = |k: usize, y: f32| sea.lit(&KELP, k, y, haze).mix(pal.leaf.scale(0.5 + 0.5 * sea.light), 0.2);
+            let base = self.support(x * w, w, sea);
+            let height = (tall * sea.h * grow * 1.5).round().max(3.0) as i32;
+            for s in 0..height {
+                let t = s as f32 / height as f32;
+                let bend = (sway * t * t * ((sea.t * 1.3 + i as f32).sin() * 3.0 + beat * 1.5)).round() as i32;
+                let (px, py) = ((x * w).round() as i32 + bend, base as i32 - s);
+                canvas.blend(px, py, tone(if s >= height - 2 { 3 } else { 1 }, py as f32), 1.0);
+                if s % 3 == 1 && s > 2 && s < height - 2 {
+                    let side = if (s / 3) % 2 == 0 { 1 } else { -1 };
+                    let leaf = tone(2, py as f32);
+                    canvas.blend(px + side, py, leaf, 1.0);
+                    canvas.blend(px + 2 * side, py, leaf, 1.0);
+                    canvas.blend(px + 2 * side, py - 1, leaf, 1.0);
+                }
+            }
+        }
+    }
+
+    /// Corales de la carátula, sobre las rocas o la arena: ramas, cerebros, tubos y anémonas.
+    /// Lo de arriba recibe la luz; de noche, las puntas de las anémonas brillan con el pulso.
+    fn draw_corals(&self, canvas: &mut Canvas, sea: &Sea, pal: &Palette) {
+        let w = canvas.w as f32;
+        let beat = held(self.beat_pulse);
+        let shine = pal.accent.mix(Rgb::WHITE, 0.35);
+        for c in &self.corals {
+            let x = (c.x * w).round();
+            let base = self.support(x, w, sea);
+            let color = [pal.petal, pal.accent, pal.petal_light][c.role as usize % 3];
+            let tone = |k: f32, y: f32| color.scale(k * (0.3 + 0.7 * sea.light)).mix(sea.water(y), 0.12);
+            let (xi, bi) = (x as i32, base as i32);
+            let size = c.size * sea.h;
+            match c.kind {
+                CoralKind::Branch => {
+                    let n = 3 + (hash(c.seed, 1) * 3.0) as i32;
+                    let tall = (size * 0.14).round().max(3.0);
+                    for b in 0..n {
+                        let lean = (b as f32 - (n - 1) as f32 / 2.0) * 0.5 + (hash(c.seed, b as u32 + 5) - 0.5) * 0.4;
+                        let len = (tall * (0.65 + 0.35 * hash(c.seed, b as u32 + 9))).round().max(2.0) as i32;
+                        for s in 0..len {
+                            let t = s as f32 / len as f32;
+                            let px = xi + (lean * s as f32 * (0.4 + 0.6 * t)).round() as i32;
+                            let k = if s == len - 1 { 1.15 } else if t < 0.4 { 0.6 } else { 0.85 };
+                            canvas.blend(px, bi - s, tone(k, (bi - s) as f32), 1.0);
+                        }
+                    }
+                }
+                CoralKind::Brain => {
+                    let rx = (size * 0.045).round().max(2.0);
+                    let ry = (rx * 0.7).round().max(2.0);
+                    for dy in -(ry as i32)..=0 {
+                        for dx in -(rx as i32)..=rx as i32 {
+                            let (u, v) = (dx as f32 / rx, dy as f32 / ry);
+                            if u * u + v * v > 1.05 {
+                                continue;
+                            }
+                            let groove = (dx + 2 * dy).rem_euclid(3) == 0;
+                            let k = if v < -0.6 { 1.1 } else if groove { 0.55 } else { 0.85 };
+                            canvas.blend(xi + dx, bi + dy, tone(k, (bi + dy) as f32), 1.0);
+                        }
+                    }
+                }
+                CoralKind::Tube => {
+                    let n = 2 + (hash(c.seed, 2) * 3.0) as i32;
+                    for k in 0..n {
+                        let tx = xi + k * 3 - n * 3 / 2;
+                        let tall = (size * (0.05 + 0.05 * hash(c.seed, k as u32 + 3))).round().max(3.0) as i32;
+                        for s in 0..tall {
+                            let (y, mouth) = (bi - s, s == tall - 1);
+                            canvas.blend(tx, y, tone(if mouth { 0.35 } else { 0.95 }, y as f32), 1.0);
+                            canvas.blend(tx + 1, y, tone(if mouth { 0.8 } else { 0.65 }, y as f32), 1.0);
+                        }
+                    }
+                }
+                CoralKind::Anemone => {
+                    for dx in -1..=1 {
+                        canvas.blend(xi + dx, bi, tone(0.55, base), 1.0);
+                        canvas.blend(xi + dx, bi - 1, tone(0.7, base), 1.0);
+                    }
+                    let n = 5 + (hash(c.seed, 4) * 3.0) as i32;
+                    let sway = (beat * 1.5 + (sea.t * 2.0 + c.seed as f32).sin()).round() as i32;
+                    for k in 0..n {
+                        let ox = k - n / 2;
+                        let len = 2 + (hash(c.seed, k as u32 + 11) * 3.0) as i32;
+                        for s in 0..len {
+                            let bend = if s * 2 >= len { sway * ox.signum().max(0) + sway.min(0) * (ox < 0) as i32 } else { 0 };
+                            let (px, py) = (xi + ox / 2 + bend, bi - 2 - s);
+                            let tip = s == len - 1;
+                            let c = if tip && sea.night > 0.5 && beat > 0.4 { shine } else { tone(if tip { 1.15 } else { 0.8 }, py as f32) };
+                            canvas.blend(px, py, c, 1.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Burbujas: las grandes (que suben más rápido) en un cuadro de 2×2 con brillo arriba a la
+    /// izquierda; las chicas, de un px.
+    fn draw_bubbles(&self, canvas: &mut Canvas, sea: &Sea) {
+        let (w, h) = (canvas.w as f32, sea.h);
+        let k = (self.presence() * 3.0).ceil() / 3.0;
+        let light = Rgb(0.80, 0.92, 1.0);
+        for b in &self.bubbles {
+            let (x, y) = ((b.x * w).round() as i32, (b.y * h).round() as i32);
+            if b.speed > 0.17 {
+                canvas.blend(x, y, Rgb::WHITE.mix(light, 0.3), 0.8 * k);
+                canvas.blend(x + 1, y, light, 0.6 * k);
+                canvas.blend(x, y + 1, light, 0.6 * k);
+                canvas.blend(x + 1, y + 1, light.scale(0.8), 0.45 * k);
+            } else {
+                canvas.blend(x, y, light, 0.7 * k);
+            }
+        }
+    }
+
+    /// Una medusa en px: la campana en cuatro tonos (borde de abajo oscuro, brillo arriba,
+    /// órganos adentro) con un volado debajo, tentáculos que ondulan de a px y se apagan en
+    /// tres pasos, y de noche o en los clímax un halo en dos anillos.
+    fn draw_jelly(&self, canvas: &mut Canvas, j: &Jelly, sea: &Sea, pal: &Palette) {
+        let (w, h) = (canvas.w as f32, sea.h);
+        let k = self.presence() * smoothstep(j.birth, j.birth + 0.03, self.progress);
+        if k < 0.02 {
+            return;
+        }
+        let k = (k * 4.0).ceil() / 4.0;
+        let (cx, cy) = ((j.x * w).round() as i32, (j.y * h).round() as i32);
+        let r = (h * 0.075 * j.size).max(2.0);
+        let rx = (r * 1.6 * (1.0 - 0.25 * j.squeeze)).round().max(2.0);
+        let ry = (r * (1.0 + 0.20 * j.squeeze)).round().max(2.0);
+        let body = pal.petal.mix(pal.petal_light, j.hue * 0.6).mix(pal.accent, 0.15 * j.hue);
+        let lum = held(0.35 + 0.65 * sea.night + 0.6 * sea.glow + 0.3 * j.squeeze);
+        let lift = 0.6 + 0.4 * lum.min(1.2);
+        let ramp = [body.scale(0.45 * lift), body.scale(0.7 * lift), body.scale(0.95 * lift), body.mix(Rgb::WHITE, 0.35).scale(lift)];
+
+        // Halo: dos anillos, solo de noche o en los clímax.
+        let halo = held(k * 0.12 * (sea.night + 0.8 * sea.glow) * lum.min(1.2));
+        if halo > 0.02 {
+            for (scale, amount) in [(2.0, 0.5), (1.5, 1.0)] {
+                let (hx, hy) = (rx * scale, ry * scale * 1.3);
+                for dy in -(hy as i32)..=hy as i32 {
+                    for dx in -(hx as i32)..=hx as i32 {
+                        let (u, v) = (dx as f32 / hx, dy as f32 / hy);
+                        if u * u + v * v <= 1.0 {
+                            canvas.glow(cx + dx, cy + dy, body, halo * amount * 0.5);
+                        }
                     }
                 }
             }
         }
 
-        // Superficie: una franja ondulada arriba, más movida con viento.
-        let ripple = 0.6 + 2.0 * atm.wind + 2.0 * atm.storm;
-        for x in 0..canvas.w {
-            let y = 1.0 + ripple * 0.5 * (1.0 + (x as f32 * 0.21 + self.time * 1.7).sin());
-            for yy in 0..y as i32 {
-                canvas.blend(x as i32, yy, Rgb(0.7, 0.85, 0.95), 0.10 + 0.25 * light);
-            }
-        }
-
-        // Arena y algas.
-        let sand = Rgb(0.10, 0.09, 0.08).mix(Rgb(0.58, 0.52, 0.38), day * 0.8);
-        for y in (h as usize).saturating_sub(SAND)..h as usize {
-            for x in 0..canvas.w {
-                let grain = 0.92 + 0.08 * ((x * 7 + y * 13) % 5) as f32 / 4.0;
-                canvas.paint(x as i32, y as i32, sand.scale(grain), 1.0);
-            }
-        }
-        let weed = Rgb(0.03, 0.12, 0.08).mix(Rgb(0.16, 0.45, 0.25), day).mix(pal.leaf, 0.3);
-        let sway = 0.6 + 0.8 * self.bands.level + 1.2 * atm.wind;
-        let floor = h - SAND as f32;
-        for (i, (x, tall)) in self.weeds.iter().enumerate() {
-            let height = tall * h * (0.6 + 0.4 * smoothstep(0.0, 0.3, self.progress));
-            let steps = (height * 2.0) as i32;
-            for s in 0..steps {
-                let t = s as f32 / steps.max(1) as f32;
-                let bend = sway * t * t * ((self.time * 1.3 + i as f32) .sin() * 3.0 + self.beat_pulse * 1.5);
-                let px = x * w + bend;
-                let py = floor - t * height;
-                canvas.dot_over((px * 2.0) as i32, (py * 2.0) as i32, weed.scale(0.7 + 0.5 * t), 1.0);
-            }
-        }
-    }
-
-    fn draw_jelly(&self, canvas: &mut Canvas, j: &Jelly, pal: &Palette) {
-        let (w, h) = (canvas.w as f32, canvas.px_h() as f32);
-        let k = self.presence() * smoothstep(j.birth, j.birth + 0.03, self.progress);
-        if k < 0.02 {
-            return;
-        }
-        let atm = self.scenery.atmosphere();
-        let (cx, cy) = (j.x * w, j.y * h);
-        let r = (h * 0.075 * j.size).max(2.0);
-        // Al latir, la campana se angosta y se alarga.
-        let (rx, ry) = (r * 1.6 * (1.0 - 0.25 * j.squeeze), r * (1.0 + 0.20 * j.squeeze));
-        let body = pal.petal.mix(pal.petal_light, j.hue * 0.6).mix(pal.accent, 0.15 * j.hue);
-        let lum = 0.35 + 0.65 * (1.0 - atm.daylight) + 0.6 * self.glow + 0.3 * j.squeeze;
-        // Halo: bioluminiscencia, fuerte de noche y en los clímax.
-        let halo = r * 3.0;
-        for dy in -(halo as i32)..=halo as i32 {
-            for dx in -(halo as i32 * 2)..=halo as i32 * 2 {
-                let d = ((dx as f32 / 2.0).powi(2) + (dy as f32).powi(2)).sqrt() / halo;
-                if d < 1.0 {
-                    canvas.glow(cx as i32 + dx, cy as i32 + dy, body, k * 0.10 * lum * (1.0 - d).powi(2));
-                }
-            }
-        }
-        // Campana: media elipse, más clara arriba y translúcida.
-        for dy in -(ry as i32)..=(ry * 0.25) as i32 {
+        let alpha = 0.85 * k;
+        for dy in -(ry as i32)..=0 {
             for dx in -(rx as i32)..=rx as i32 {
                 let (u, v) = (dx as f32 / rx, dy as f32 / ry);
-                let inside = u * u + v * v;
-                if inside <= 1.0 {
-                    let shade = 0.55 + 0.45 * (1.0 - inside) + 0.2 * (-v).max(0.0);
-                    let color = body.scale(shade * (0.6 + 0.4 * lum.min(1.2)));
-                    canvas.blend(cx as i32 + dx, cy as i32 + dy, color, k * (0.55 + 0.25 * (1.0 - inside)));
+                let d = u * u + v * v;
+                if d > 1.0 + 0.5 / rx {
+                    continue;
                 }
+                let organ = (0.15..0.5).contains(&u.abs()) && (-0.55..-0.15).contains(&v);
+                let i = if dy == 0 || d > 0.78 {
+                    1
+                } else if v < -0.55 && u < 0.15 {
+                    3
+                } else if organ {
+                    1
+                } else {
+                    2
+                };
+                canvas.blend(cx + dx, cy + dy, ramp[if dy == 0 { 0 } else { i }], alpha);
             }
         }
-        // Tentáculos: líneas onduladas que se arrastran detrás del impulso.
-        let trail = r * (3.0 + 1.5 * (j.vy.min(0.0) * -10.0).min(1.0));
-        for t in 0..5 {
-            let base = cx + (t as f32 - 2.0) / 2.0 * rx * 0.7;
-            let steps = (trail * 2.0) as i32;
-            for s in 0..steps {
-                let q = s as f32 / steps.max(1) as f32;
-                let wave = (q * 5.0 - self.time * 2.5 + t as f32 + j.drift).sin() * r * 0.35 * q;
-                let (x, y) = (base + wave, cy + ry * 0.25 + q * trail);
-                canvas.dot_over((x * 2.0) as i32, (y * 2.0) as i32, body.mix(Rgb::WHITE, 0.25), k * (1.0 - q) * 0.9);
+        // Volado: festones de dos px debajo del borde.
+        for dx in -(rx as i32)..=rx as i32 {
+            if (dx + rx as i32).div_euclid(2) % 2 == 0 {
+                canvas.blend(cx + dx, cy + 1, ramp[1], alpha);
+            }
+        }
+        // Tentáculos.
+        let n = ((rx / 2.0) as i32).clamp(2, 5);
+        let trail = (r * (3.0 + 1.5 * (j.vy.min(0.0) * -10.0).min(1.0))).round().max(2.0) as i32;
+        let thread = body.mix(Rgb::WHITE, 0.25);
+        for s in 0..n {
+            let base = cx as f32 + (s as f32 - (n - 1) as f32 / 2.0) / (n - 1).max(1) as f32 * rx * 1.4;
+            for q in 0..trail {
+                let f = q as f32 / trail as f32;
+                let wave = ((f * 5.0 - sea.t * 2.5 + s as f32 + j.drift).sin() * r * 0.35 * f).round();
+                canvas.blend((base + wave) as i32, cy + 2 + q, thread, [0.8, 0.55, 0.3][((f * 3.0) as usize).min(2)] * k);
             }
         }
     }
 
+    /// Cardumen en los clímax: peces de cuatro px (cabeza clara, cuerpo, cola que aletea).
     fn draw_school(&self, canvas: &mut Canvas, pal: &Palette) {
         let Some(t) = self.school else { return };
         let (w, h) = (canvas.w as f32, canvas.px_h() as f32);
         let across = t / SCHOOL_TIME;
         let silver = pal.accent.mix(Rgb::WHITE, 0.6);
+        let dir = self.school_dir as i32;
         for i in 0..28 {
             let (a, b) = ((i * 37 % 100) as f32 / 100.0, (i * 61 % 100) as f32 / 100.0);
             let lead = across * 1.4 - 0.2 - a * 0.25;
-            let x = if self.school_dir > 0.0 { lead } else { 1.0 - lead } * w;
-            let y = h * (0.35 + 0.25 * b + 0.04 * (t * 3.0 + a * 6.0).sin());
-            let dir = self.school_dir;
-            canvas.dot_over((x * 2.0) as i32, (y * 2.0) as i32, silver, 0.9);
-            canvas.dot_over((x * 2.0 - dir) as i32, (y * 2.0) as i32, silver, 0.9);
-            canvas.dot_over((x * 2.0 - dir * 2.0) as i32, (y * 2.0) as i32 + if (t * 8.0 + a * 9.0).sin() > 0.0 { 1 } else { -1 }, silver.scale(0.7), 0.8);
+            let x = (if dir > 0 { lead } else { 1.0 - lead } * w).round() as i32;
+            let y = (h * (0.35 + 0.25 * b + 0.04 * (t * 3.0 + a * 6.0).sin())).round() as i32;
+            let flap = if (t * 8.0 + a * 9.0).sin() > 0.0 { 1 } else { -1 };
+            canvas.blend(x, y, silver.mix(Rgb::WHITE, 0.4), 1.0);
+            canvas.blend(x - dir, y, silver, 1.0);
+            canvas.blend(x - 2 * dir, y, silver.scale(0.8), 1.0);
+            canvas.blend(x - 3 * dir, y + flap, silver.scale(0.62), 1.0);
         }
+    }
+
+    /// Adelante, enmarcando: rocas casi negras en las esquinas de abajo, con un px de luz en
+    /// la cresta, y dos algas grandes en sombra que se mecen.
+    fn draw_front(&self, canvas: &mut Canvas, sea: &Sea) {
+        let (w, h) = (canvas.w as f32, sea.h);
+        let dark = STONE[0].mix(sea.deep, 0.35);
+        let lit = sea.lit(&STONE, 1, h, 0.0);
+        for (cx, rw, rh, seed) in [(-0.02 * w, 0.14 * w, 0.17 * h, 91u32), (1.03 * w, 0.12 * w, 0.23 * h, 92)] {
+            for x in (cx - rw).floor() as i32..=(cx + rw).ceil() as i32 {
+                let u = (x as f32 - cx) / rw;
+                if u.abs() >= 1.0 {
+                    continue;
+                }
+                let top = (h - rh * (1.0 - u * u).sqrt() * (0.85 + 0.3 * noise(x as f32 * 0.15, seed))).round() as i32;
+                for y in top..h as i32 {
+                    canvas.blend(x, y, if y == top { lit } else { dark }, 1.0);
+                }
+            }
+        }
+        let shadow = KELP[0].mix(sea.deep, 0.4);
+        let sway = held(0.6 + 0.8 * self.bands.level);
+        for (i, (x, tall)) in [(0.05f32, 0.62f32), (0.95, 0.5)].into_iter().enumerate() {
+            let height = (tall * h).round() as i32;
+            for s in 0..height {
+                let t = s as f32 / height as f32;
+                let bend = (sway * t * t * (sea.t * 0.9 + i as f32 * 2.0).sin() * 3.0).round() as i32;
+                let (px, py) = ((x * w).round() as i32 + bend, h as i32 - 1 - s);
+                canvas.blend(px, py, shadow, 1.0);
+                canvas.blend(px + 1, py, shadow, 1.0);
+                if s % 4 == 2 && s < height - 2 {
+                    let side = if (s / 4) % 2 == 0 { 1 } else { -1 };
+                    let leaf = if side > 0 { px + 2 } else { px - 1 };
+                    canvas.blend(leaf, py, shadow, 1.0);
+                    canvas.blend(leaf + side, py - 1, shadow, 1.0);
+                    canvas.blend(leaf, py - 1, shadow, 1.0);
+                }
+            }
+        }
+    }
+}
+
+/// El agua de un cuadro.
+struct Sea {
+    top: Rgb,
+    deep: Rgb,
+    h: f32,
+    /// Fila donde empieza el fondo.
+    floor: f32,
+    /// Luz que entra desde la superficie, en cuartos: 1 de día, casi nada de noche.
+    light: f32,
+    night: f32,
+    /// Tiempo a saltos de 1/8 s.
+    t: f32,
+    /// Bioluminiscencia de los clímax.
+    glow: f32,
+    tint: Rgb,
+}
+
+impl Sea {
+    /// Color del agua en la fila `y`: franjas que oscurecen con la profundidad.
+    fn water(&self, y: f32) -> Rgb {
+        let band = (y / self.floor.max(1.0) * WATER_BANDS).floor().clamp(0.0, WATER_BANDS - 1.0);
+        self.top.mix(self.deep, (band / (WATER_BANDS - 1.0)).powf(0.8)).add(self.tint, 0.04 * self.glow)
+    }
+
+    /// Un tono de una rampa del fondo con la luz de este cuadro, fundido con el agua en
+    /// proporción `haze` (lo lejano casi no se distingue).
+    fn lit(&self, ramp: &[Rgb; 4], i: usize, y: f32, haze: f32) -> Rgb {
+        ramp[i.min(3)].scale(0.25 + 0.75 * self.light).mix(self.water(y), haze)
+    }
+
+    /// ¿Cae una cáustica (la luz que el oleaje enfoca) en este px?
+    fn caustic(&self, x: f32, y: f32) -> bool {
+        if self.light < 0.3 {
+            return false;
+        }
+        let p = (x * 0.31 + self.t * 1.1).sin() + (x * 0.13 - y * 0.5 + self.t * 0.7).sin() + ((x + y) * 0.21 - self.t * 0.9).sin();
+        p.abs() < 0.28
     }
 }
 
@@ -326,17 +735,26 @@ impl Scene for Reef {
     }
 
     fn draw(&self, canvas: &mut Canvas, pal: &Palette) {
-        self.draw_water(canvas, pal);
         let (w, h) = (canvas.w as f32, canvas.px_h() as f32);
-        let k = self.presence();
-        for bub in &self.bubbles {
-            let color = Rgb(0.80, 0.92, 1.0);
-            canvas.dot_over((bub.x * w * 2.0) as i32, (bub.y * h * 2.0) as i32, color, 0.75 * k);
+        if w < 2.0 || h < 4.0 {
+            return;
         }
+        let sea = self.sea(h, pal);
+        self.draw_water(canvas, &sea, pal);
+        self.draw_far_reef(canvas, &sea);
+        self.draw_floor(canvas, &sea);
+        self.draw_kelp(canvas, &sea, pal);
+        self.draw_corals(canvas, &sea, pal);
+        self.draw_bubbles(canvas, &sea);
         for j in &self.jellies {
-            self.draw_jelly(canvas, j, pal);
+            self.draw_jelly(canvas, j, &sea, pal);
         }
         self.draw_school(canvas, pal);
+        self.draw_front(canvas, &sea);
+        // Lo translúcido (medusas, halos, rayos) deja mezclas: todo a escalones fijos de color.
+        for c in canvas.pixels_mut() {
+            *c = posterize(*c);
+        }
     }
 
     /// Un click suelta burbujas desde ahí.

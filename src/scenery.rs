@@ -500,7 +500,7 @@ impl Scenery {
             // Rayas verticales que se desplazan: la textura de cortina. En pixel art, de 3 px.
             let su = if self.pixel { (x / 3 * 3) as f32 } else { u };
             // En pixel art, una aurora tenue va lisa: sus rayas quedarían como un código de barras.
-            let streak = if self.pixel && power < 0.08 { 1.0 } else { 0.78 + 0.22 * (su * 0.9 + (su * 0.13 + t * 0.5).sin() * 3.0).sin() };
+            let streak = if self.pixel && power < 0.12 { 1.0 } else { 0.78 + 0.22 * (su * 0.9 + (su * 0.13 + t * 0.5).sin() * 3.0).sin() };
             for y in 0..(sky * 0.75) as usize {
                 let v = y as f32 / sky;
                 let mut light = 0.0;

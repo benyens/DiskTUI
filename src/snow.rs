@@ -8,6 +8,10 @@
 //!
 //! El pueblo no se guarda en ningún lado: cada franja del ancho ("solar") decide con un hash
 //! si tiene casa, pino o la iglesia, así que se adapta solo a cualquier tamaño de terminal.
+//!
+//! Dibujado como pixel art (método pixelcore): cielo en franjas con el clima en modo pixel,
+//! montañas con su cara de luz y la nieve de borde serruchado, halos y humo en escalones, y
+//! todo a escalones fijos de color.
 
 use crate::analysis::Bands;
 use crate::canvas::Canvas;
@@ -90,6 +94,7 @@ impl Village {
     pub fn new(seed: u64) -> Self {
         let mut scenery = Scenery::new(seed ^ 0x5110_0001);
         scenery.bare = true;
+        scenery.pixel = true;
         let mut rng = Rng::new(seed ^ 0x5110_BE11);
         let seed = (rng.next() * 1e6) as u32;
         Village {
@@ -212,13 +217,17 @@ impl Village {
             for x in 0..canvas.w as i32 {
                 let u = x as f32 / h;
                 let ridge = (u * 4.3 + s).sin() * 0.5 + (u * 9.1 + s * 2.0).sin() * 0.3 + (1.0 - (u * 17.0 - s).sin().abs()) * 0.2;
-                let top = h * (base - amp * ridge);
+                let top = (h * (base - amp * ridge)).round();
                 let peak = h * (base - amp * 0.9);
-                for y in top.ceil() as i32..(h * GROUND) as i32 + 1 {
-                    // Nieve en lo alto y en las laderas que miran a la luz.
+                // La cara que mira a la izquierda, de las laderas anchas, va más clara.
+                let rising = (u * 4.3 + s).cos() > 0.0;
+                // La línea de nieve, serruchada de a 2 px.
+                let jag = 0.10 * (hash((x / 2) as u32 ^ self.seed, layer as u32) - 0.5);
+                for y in top as i32..(h * GROUND) as i32 + 1 {
                     let height = ((y as f32 - peak) / (h * amp * 1.4)).clamp(0.0, 1.0);
-                    let capped = height < 0.55 + 0.12 * (x as f32 * 0.9 + y as f32 * 1.3).sin() || (y as f32 - top) < 1.5;
-                    let c = if capped { snow.mix(rock, 0.2 + 0.25 * layer as f32) } else { rock };
+                    let capped = height < 0.55 + jag || (y as f32 - top) < 1.5;
+                    let face = if rising { rock.scale(1.25) } else { rock };
+                    let c = if capped { snow.mix(face, 0.2 + 0.25 * layer as f32) } else { face };
                     canvas.solid(x, y, c);
                 }
             }
@@ -311,7 +320,12 @@ impl Village {
                     }
                 }
                 if on && atm.daylight < 0.6 {
-                    canvas.glow(wx as i32 + size / 2, wy as i32 + size / 2, lit_color, 0.12 * (1.0 - atm.daylight) + 0.2 * woken);
+                    let k = ((0.12 * (1.0 - atm.daylight) + 0.2 * woken) / 0.04).round() * 0.04;
+                    for dy in -1..=size {
+                        for dx in -1..=size {
+                            canvas.glow(wx as i32 + dx, wy as i32 + dy, lit_color, k * 0.5);
+                        }
+                    }
                 }
             }
         }
@@ -361,19 +375,22 @@ impl Village {
             canvas.solid(cx as i32, bell_y as i32 + dy, bell_c);
         }
         if self.bell > 0.02 {
-            canvas.glow(cx as i32, bell_y as i32 + 1, warm, 0.5 * self.bell);
+            let bell = (self.bell * 4.0).ceil() / 4.0;
+            for (dx, dy, k) in [(0, 0, 0.5), (-1, 0, 0.5), (0, -1, 0.2), (0, 1, 0.2), (-2, 0, 0.2), (1, 0, 0.2)] {
+                canvas.glow(cx as i32 + dx, bell_y as i32 + 1 + dy, warm, k * bell);
+            }
             // Ondas de la campana que se abren.
             for ring in 0..2 {
                 let age = (1.0 - self.bell) + ring as f32 * 0.25;
                 let r = age * h * 0.35;
-                let alpha = (0.4 * self.bell * (1.0 - age)).max(0.0);
+                let alpha = ((0.4 * self.bell * (1.0 - age)).max(0.0) / 0.1).round() * 0.1;
                 if alpha <= 0.0 || r < 2.0 {
                     continue;
                 }
                 let steps = (r * 6.0) as i32;
                 for s in 0..steps {
                     let a = s as f32 / steps as f32 * std::f32::consts::TAU;
-                    canvas.paint((cx + a.cos() * r) as i32, (bell_y + a.sin() * r * 0.6) as i32, warm.add(Rgb::WHITE, 0.3), alpha);
+                    canvas.paint((cx + a.cos() * r).round() as i32, (bell_y + a.sin() * r * 0.6).round() as i32, warm.add(Rgb::WHITE, 0.3), alpha);
                 }
             }
         }
@@ -396,6 +413,7 @@ impl Village {
     fn draw_smoke(&self, canvas: &mut Canvas, houses: &[(usize, House)], ground: f32, h: f32) {
         let wind = self.scenery.wind();
         let smoke = Rgb(0.70, 0.72, 0.78).scale(0.5 + 0.4 * self.scenery.atmosphere().daylight);
+        let t = (self.time * 8.0).floor() / 8.0;
         for (lot, house) in houses {
             if !house.chimney {
                 continue;
@@ -403,14 +421,14 @@ impl Village {
             let cx = house.x + house.width / 2.0 + house.width * 0.22;
             let cy = ground - house.wall - house.roof * 1.0;
             for k in 0..7 {
-                let age = (self.time * 0.25 + k as f32 / 7.0 + hash(*lot as u32, 9)) % 1.0;
-                let x = cx + age * h * (0.10 + 0.35 * wind) + (age * 7.0 + self.time * 0.8).sin() * 1.5;
-                let y = cy - age * h * 0.16;
-                let r = 1.0 + age * 3.0;
-                let alpha = 0.3 * (1.0 - age);
+                let age = (t * 0.25 + k as f32 / 7.0 + hash(*lot as u32, 9)) % 1.0;
+                let x = (cx + age * h * (0.10 + 0.35 * wind) + (age * 7.0 + t * 0.8).sin() * 1.5).round();
+                let y = (cy - age * h * 0.16).round();
+                let r = (1.0 + age * 2.5).round();
+                let alpha = ((1.0 - age) * 3.0).ceil() / 3.0 * 0.22;
                 for dy in -(r as i32)..=r as i32 {
                     for dx in -(r as i32)..=r as i32 {
-                        if (dx * dx + dy * dy) as f32 <= r * r {
+                        if (dx * dx + dy * dy) as f32 <= r * r + 0.5 {
                             canvas.paint(x as i32 + dx, y as i32 + dy, smoke, alpha);
                         }
                     }
@@ -433,7 +451,15 @@ impl Village {
             canvas.solid(x - 1, top as i32, warm);
             canvas.solid(x, top as i32, warm);
             canvas.solid(x + 1, top as i32, warm);
-            canvas.glow(x, top as i32, warm, 0.45 + 0.15 * self.bands.level.min(1.0));
+            let k = ((0.45 + 0.15 * self.bands.level.min(1.0)) * 4.0).round() / 4.0;
+            canvas.glow(x, top as i32, warm, k);
+            for (r, ring) in [(2, 0.18), (4, 0.08)] {
+                for dy in -r / 2..=r / 2 {
+                    for dx in -r..=r {
+                        canvas.glow(x + dx, top as i32 + dy, warm, ring * k);
+                    }
+                }
+            }
             spots[i] = (x as f32, top);
         }
         spots
@@ -455,12 +481,12 @@ impl Village {
             let sway = (t * (0.6 + hash(i, 4)) + i as f32).sin() * (1.0 + layer as f32);
             let x = (hash(i, 1) * w + sway + t * wind * 6.0 * (1.0 + layer as f32)).rem_euclid(w);
             let near_lamp = lamps.iter().map(|&(lx, ly)| ((x - lx).powi(2) + ((y - ly) * 1.5).powi(2)).sqrt()).fold(f32::MAX, f32::min);
-            let lit = (1.0 - near_lamp / (h * 0.15)).max(0.0);
-            let c = base.mix(Rgb(1.0, 0.85, 0.55), lit);
+            let lit = ((1.0 - near_lamp / (h * 0.15)).max(0.0) * 2.0).ceil() / 2.0;
+            let c = base.mix(Rgb(1.0, 0.85, 0.55), lit * 0.8);
             let alpha = [0.35, 0.55, 0.85][layer as usize];
-            canvas.paint(x as i32, y as i32, c, alpha);
+            canvas.paint(x.round() as i32, y.round() as i32, c, alpha);
             if layer == 2 {
-                canvas.paint(x as i32 + 1, y as i32, c, alpha * 0.6);
+                canvas.paint(x.round() as i32 + 1, y.round() as i32, c, alpha);
             }
         }
         for p in &self.poof {
@@ -483,8 +509,18 @@ impl Scene for Village {
         let ground = (h * GROUND).floor();
         let view = View { cx: w / 2.0, ground, scale: ground.max(4.0), weight: 1.0 };
         let scenery = &self.scenery;
-        canvas.clear(|_, y| scenery.sky((y as f32 / ground).min(1.0)).mix(pal.bg_bottom, 0.06));
+        let bands = 8.0;
+        canvas.clear(|x, y| {
+            let row = (y as f32 / ground * bands).floor();
+            let seam = (1.4 * (x as f32 * 0.09 + row * 1.7).sin()).round();
+            let band = ((y as f32 + seam) / ground * bands).floor().clamp(0.0, bands - 1.0);
+            scenery.sky((band + 0.5) / bands).mix(pal.bg_bottom, 0.06)
+        });
         self.scenery.draw_back(canvas, &view, pal);
+        let sky_rows = (ground as usize).min(canvas.px_h()) * canvas.w;
+        for c in &mut canvas.pixels_mut()[..sky_rows] {
+            *c = c.posterize();
+        }
         self.draw_mountains(canvas);
         // El pueblo, solar por solar.
         let lots = Self::lots(w, h);
@@ -508,10 +544,10 @@ impl Scene for Village {
         let snow = self.snow_color();
         let slow = (self.time * 0.7) as u32;
         for y in ground as i32..h as i32 {
-            let v = (y as f32 - ground) / (h - ground).max(1.0);
+            let v = (((y as f32 - ground) / (h - ground).max(1.0)) * 3.0).floor() / 2.0;
             for x in 0..canvas.w as i32 {
                 let mut c = snow.scale(0.92 + 0.08 * v).mix(self.scenery.sky(0.1), 0.06 * (1.0 - v));
-                if hash(x as u32 ^ self.seed, y as u32 ^ slow.wrapping_mul(7919)) < 0.006 {
+                if hash(x as u32 ^ self.seed, y as u32 ^ slow.wrapping_mul(7919)) < 0.003 {
                     c = c.add(Rgb::WHITE, 0.5);
                 }
                 canvas.solid(x, y, c);
@@ -527,6 +563,9 @@ impl Scene for Village {
         self.draw_pine(canvas, w * 0.97, h + 2.0, h * 0.36);
         let lamps = self.draw_lamps(canvas, w, h);
         self.draw_snowfall(canvas, &lamps);
+        for c in canvas.pixels_mut() {
+            *c = c.posterize();
+        }
     }
 
     fn new_track(&mut self) {

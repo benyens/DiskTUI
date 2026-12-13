@@ -707,7 +707,7 @@ Un velero zarpa al empezar la canción y llega al faro cuando termina.
 | Bombo | Avivan el fuego un instante |
 | Pulso | La luz del fuego late sobre los pinos, la carpa y el pasto |
 | **Clímax** | Llamarada y una nube de chispas |
-| Ánimo | El mismo clima del jardín; el viento inclina las llamas |
+| Ánimo | El mismo clima del jardín; el viento inclina las llamas y se lleva el humo |
 | Carátula | Color de las llamas y de la carpa |
 
 </details>
@@ -737,8 +737,8 @@ Un velero zarpa al empezar la canción y llega al faro cuando termina.
 | Agudos y platillo | Burbujas |
 | Pulso y volumen | Vaivén de las algas |
 | **Clímax** | Todo se enciende con bioluminiscencia y cruza un cardumen |
-| Ánimo | De día entran rayos de luz; de noche solo brillan los animales; con tormenta, la superficie se agita |
-| Carátula | Color de las medusas |
+| Ánimo | De día entran rayos de luz y las cáusticas se corren por la arena; de noche solo brillan los animales y las puntas de las anémonas, con el pulso; con tormenta, la superficie se agita |
+| Carátula | Color de las medusas y de los corales |
 
 </details>
 
@@ -1019,12 +1019,21 @@ flowchart LR
   unos 8 segundos. Así una canción baja y una fuerte se ven parecido, y los agudos, que
   traen mucha menos energía que los graves, también mueven la escena.
 - **Render en tres capas** sobre la misma grilla: píxeles de media celda (`▀`, color
-  completo) para fondo, resplandor, pétalos, sol y planetas; Braille para tallos, hojas,
-  órbitas y cometas; glifos (`• ✦ ✧ ❀ ✿ ❁ ░▒▓█`) para polen, estrellas y tierra.
+  completo) para fondo, resplandor, pétalos, sol, planetas, órbitas y cometas; Braille para
+  tallos, hojas, zarcillos y pasto; glifos (`• ✦ ✧ ❀ ✿ ❁ ░▒▓█`) para polen, estrellas y
+  tierra.
+- **Pixel art.** Jardín, fogata, sistema solar y fondo del mar siguen el método de
+  [pixelcore](https://github.com/xikhar/pixelcore) (la skill está en `.claude/skills/pixelcore`):
+  planos con neblina, rampas de pocos tonos por material, una luz con causa que sube
+  escalones enteros (el fuego, el sol, la superficie del mar), grupos de px en vez de
+  puntos sueltos, colores a escalones fijos y lo que se anima a saltos, 8 por segundo. De
+  paso pesan menos en la terminal: el jardín y el sistema solar bajaron de unos 38 KB a
+  10–12 KB por cuadro.
 - **Flor.** Rosa polar por capas, `r(θ) = |cos(n·θ/2)|^p`. El exponente baja al abrirse.
+  Una muestra por px, cuatro tonos del centro a la punta y los valles un tono más oscuros.
   Las semillas del centro siguen una espiral de Fibonacci.
-- **Planetas.** Esferas sombreadas según la dirección del sol. Giran según Kepler: los de
-  adentro, más rápido.
+- **Planetas.** Esferas con la luz del sol en cuatro escalones y un px de brillo en el
+  borde que lo mira. Giran según Kepler: los de adentro, más rápido.
 
 <details>
 <summary><b>Mapa del código</b></summary>
@@ -1050,9 +1059,9 @@ flowchart LR
 | `src/menu.rs` | Menú de inicio y configuración guardada |
 | `src/ocean.rs` | Escena océano: mar, velero y faro |
 | `src/city.rs` | Escena ciudad: edificios, ventanas y fuegos artificiales |
-| `src/campfire.rs` | Escena fogata: fuego, chispas y pinos |
+| `src/campfire.rs` | Escena fogata: un claro del bosque con fuego, carpa, humo y chispas |
 | `src/train.rs` | Escena tren nocturno: paisaje, postes y estación |
-| `src/reef.rs` | Escena fondo del mar: medusas, burbujas y algas |
+| `src/reef.rs` | Escena fondo del mar: medusas, corales, rocas, algas y burbujas |
 | `src/fireworks.rs` | Escena fuegos artificiales: cohetes, estallidos, lago y farolitos |
 | `src/sakura.rs` | Escena cerezos: árbol en flor, pétalos, montaña y faroles |
 | `src/lofi.rs` | Escena cuarto lofi: ventana con lluvia, gato, lámpara y tocadiscos |

@@ -1,3 +1,7 @@
 /target
 /disktui-diagnostico.txt
 .DS_Store
+
+# La skill pixelcore va en el repo para diseñar escenas; su galería (11 MB de imágenes de
+# ejemplo) no: `npx skills install` la trae completa.
+.claude/skills/pixelcore/assets/gallery/

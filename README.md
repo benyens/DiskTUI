@@ -1029,9 +1029,10 @@ flowchart LR
   escalones enteros (el fuego, el sol, la superficie del mar), grupos de px en vez de
   puntos sueltos, colores a escalones fijos y lo que se anima a saltos, 8 por segundo. De
   paso pesan menos en la terminal: el jardín y el sistema solar bajaron de unos 38 KB a
-  10–12 KB por cuadro. Las demás escenas (salvo la portada, que es la carátula) pasaron por
-  un pase más liviano: el cielo en franjas con el clima en modo pixel y todo el cuadro a
-  escalones fijos de color.
+  10–12 KB por cuadro. Casi todas las demás pasaron por un pase más liviano: el cielo en
+  franjas con el clima en modo pixel y todo el cuadro a escalones fijos de color. Quedan
+  como estaban la portada (es la carátula) y las que ya se veían así: feria, espectro y
+  fuegos artificiales.
 - **Flor.** Rosa polar por capas, `r(θ) = |cos(n·θ/2)|^p`. El exponente baja al abrirse.
   Una muestra por px, cuatro tonos del centro a la punta y los valles un tono más oscuros.
   Las semillas del centro siguen una espiral de Fibonacci.

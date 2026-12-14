@@ -6,7 +6,12 @@
 //! letreros titilan con los agudos y laten con el pulso; algunos están medio rotos. El
 //! clímax los enciende a todos de golpe; entre canciones, se corta la luz un momento.
 //!
-//! Con el pase de pixel art (método pixelcore): todo el cuadro a escalones fijos de color.
+//! Dibujada como pixel art (método pixelcore): cada edificio con su revestimiento, rayas y
+//! juntas de un px solo donde caben, la luz de los letreros en anillos y la bruma del fondo en
+//! cuatro escalones. Los letreros se simplifican con la distancia (barra, borde y trazo, o
+//! letras de bloques), los faroles van en tres tonos con costillas y tapas, los charcos
+//! tienen borde limpio y las gotas abren anillos de un px. La lluvia son trazos de cuatro px y
+//! lo que se mueve va a saltos (8 a 12 veces por segundo).
 
 use crate::analysis::Bands;
 use crate::canvas::Canvas;
@@ -79,6 +84,13 @@ fn hash(a: u32, b: u32) -> f32 {
     let h = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77);
     let h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
     (h ^ (h >> 13)) as f32 / u32::MAX as f32
+}
+
+/// ¿Cae en este px una línea que se repite cada `period` (en el mundo), si un px abarca
+/// `span`? Así cada línea sale de un px justo: ni cortada ni doble.
+fn on_grid(t: f32, period: f32, span: f32) -> bool {
+    let f = t.rem_euclid(period);
+    f < span * 0.5 || f >= period - span * 0.5
 }
 
 impl Alley {
@@ -180,7 +192,11 @@ impl Alley {
         usize::try_from(seg).ok().and_then(|s| row.get(s).copied().flatten())
     }
 
-    fn sign_at(&self, signs: &[[Option<Sign>; SEGS]; 2], side: f32, z: f32, y: f32) -> Option<(Rgb, f32)> {
+    /// El letrero en ese punto de la pared, según cuántos px mide de ancho: chico, una barra
+    /// encendida; mediano, el borde y un trazo al medio; grande, el borde y letras de
+    /// bloques. `sz` y `sy` son lo que abarca un px en el mundo, a lo largo y en alto.
+    #[allow(clippy::too_many_arguments)]
+    fn sign_at(&self, signs: &[[Option<Sign>; SEGS]; 2], side: f32, z: f32, y: f32, sz: f32, sy: f32) -> Option<(Rgb, f32)> {
         let seg = (z / BUILDING).floor() as i32;
         let (z0, z1, y0, y1, color, level, _) = Self::cached(signs, side, seg)?;
         if z < z0 || z > z1 || y < y0 || y > y1 {
@@ -188,10 +204,20 @@ impl Alley {
         }
         let id = (seg * 2 + if side < 0.0 { 0 } else { 1 }) as u32 ^ self.seed;
         let (u, v) = ((z - z0) / (z1 - z0), (y - y0) / (y1 - y0));
-        let border = !(0.08..=0.92).contains(&u) || !(0.04..=0.96).contains(&v);
-        let stroke = hash(id ^ (u * 3.0) as u32, (v * 7.0) as u32) < 0.55 && ((u * 6.0).fract() < 0.7);
-        let lit = if border { 0.9 } else if stroke { 1.0 } else { 0.15 };
-        Some((color, lit * level))
+        let wide = (z1 - z0) / sz;
+        let border = z - z0 < sz || z1 - z < sz || y - y0 < sy || y1 - y < sy;
+        let lit = if wide < 3.0 {
+            1.0
+        } else if border {
+            0.9
+        } else if wide < 8.0 {
+            if ((u - 0.5) * (z1 - z0)).abs() < sz * 0.5 { 1.0 } else { 0.12 }
+        } else {
+            let (cu, cv) = (u * 3.0, v * 7.0);
+            let block = (0.2..0.8).contains(&cu.fract()) && (0.15..0.85).contains(&cv.fract());
+            if block && hash(id ^ cu as u32, cv as u32) < 0.55 { 1.0 } else { 0.12 }
+        };
+        Some((color, lit * (level * 3.0).round() / 3.0))
     }
 
     /// Luz de colores que los letreros tiran alrededor: sobre la pared (`wall` = lado) o el
@@ -209,35 +235,52 @@ impl Alley {
                 let dy = (y0 - y).max(y - y1).max(0.0);
                 let across = if wall.is_some() { 0.0 } else { (HALF_WIDTH - side * x).max(0.0) };
                 let d = (dz * dz + dy * dy + across * across).sqrt();
-                light = light.add(color, glow * 0.22 * (-d / 0.45).exp());
+                // En anillos: la luz baja de a escalones.
+                light = light.add(color, (glow * 0.22 * (-d / 0.45).exp() * 20.0).floor() / 20.0);
             }
         }
         light
     }
 
-    fn wall_color(&self, signs: &[[Option<Sign>; SEGS]; 2], side: f32, z: f32, y: f32) -> Rgb {
+    /// La pared en ese punto. `unit` son los px que mide ahí una unidad del mundo: con eso
+    /// las rayas y juntas salen de un px justo, y solo donde quedan a 3 px o más entre sí.
+    fn wall_color(&self, signs: &[[Option<Sign>; SEGS]; 2], side: f32, z: f32, y: f32, unit: f32) -> Rgb {
         let seg = (z / BUILDING).floor() as i32;
         let id = (seg * 2 + if side < 0.0 { 0 } else { 1 }) as u32 ^ self.seed;
-        let tone = 0.09 + 0.06 * hash(id, 8);
-        let mut c = Rgb(tone, tone * 0.95, tone * 1.1);
-        // Revestimiento: tablas horizontales y uniones verticales, que se ven de cerca.
-        if ((y + 3.0) * 4.0).fract() < 0.08 {
-            c = c.scale(0.75);
+        let (sy, sz) = (1.0 / unit, z / (HALF_WIDTH * unit));
+        // Cada edificio con su revestimiento: concreto, ladrillo o lata verdosa.
+        let mut c = [Rgb(0.20, 0.19, 0.24), Rgb(0.24, 0.14, 0.12), Rgb(0.12, 0.18, 0.19)][(hash(id, 8) * 3.0) as usize % 3];
+        // Tablas cada 0,25 (una sí y una no, un tono más oscura) y uniones cada 0,5.
+        if 0.25 / sy >= 3.0 {
+            if on_grid(y, 0.25, sy) {
+                c = c.scale(0.72);
+            } else if ((y + 3.0) / 0.25).floor() as i32 % 2 == 0 {
+                c = c.scale(0.92);
+            }
         }
-        if (z * 2.0).fract() < 0.05 {
+        if 0.5 / sz >= 3.0 && on_grid(z, 0.5, sz) {
             c = c.scale(0.8);
         }
-        // Junta entre edificios.
-        if (z / BUILDING).fract() < 0.03 {
-            c = c.scale(0.5);
+        // Junta entre edificios: siempre, de un px.
+        if on_grid(z, BUILDING, sz) {
+            c = c.scale(0.45);
         }
-        // Equipos de aire acondicionado colgados de la pared.
-        let unit = (z * 0.8).floor();
-        if hash(id ^ unit as u32, 31) < 0.35 {
-            let (u0, y0) = (unit / 0.8 + 0.3, -0.55 - 0.9 * hash(id ^ unit as u32, 32));
+        // Equipos de aire acondicionado: caja clara con borde y un ventilador redondo.
+        let slot = (z * 0.8).floor();
+        if 0.35 / sz >= 3.0 && hash(id ^ slot as u32, 31) < 0.35 {
+            let (u0, y0) = (slot / 0.8 + 0.3, -0.55 - 0.9 * hash(id ^ slot as u32, 32));
             if (u0..u0 + 0.35).contains(&z) && (y0..y0 + 0.28).contains(&y) {
-                let grill = ((z - u0) * 40.0).fract() < 0.5 && (z - u0) > 0.05 && (z - u0) < 0.22;
-                c = if grill { Rgb(0.10, 0.10, 0.11) } else { Rgb(0.30, 0.30, 0.31) };
+                let edge = z - u0 < sz || u0 + 0.35 - z < sz || y - y0 < sy || y0 + 0.28 - y < sy;
+                let fan = ((z - u0 - 0.12).powi(2) + (y - y0 - 0.14).powi(2)).sqrt();
+                c = if edge {
+                    Rgb(0.12, 0.12, 0.13)
+                } else if fan < 0.035 {
+                    Rgb(0.26, 0.26, 0.27)
+                } else if fan < 0.10 {
+                    Rgb(0.09, 0.09, 0.10)
+                } else {
+                    Rgb(0.32, 0.32, 0.33)
+                };
             }
         }
         // Afiches pegados abajo, en la pared izquierda.
@@ -245,31 +288,58 @@ impl Alley {
             let stripe = ((y + 0.45) * 8.0) as i32 % 3;
             c = [Rgb(0.55, 0.20, 0.25), Rgb(0.75, 0.70, 0.55), Rgb(0.20, 0.30, 0.45)][stripe as usize].scale(0.7);
         }
-        // Ventanas: algunas encendidas, cálidas.
+        // Ventanas: algunas encendidas, cálidas, con la cortina más clara en su fila de arriba;
+        // las apagadas reflejan ahí un poco de cielo. Solo donde miden 2 px de ancho o más: más
+        // lejos, la pared lisa.
         let (wu, wv) = ((z * 2.2).fract(), ((y + 3.0) * 2.6).fract());
-        if y < -0.6 && wu > 0.25 && wu < 0.75 && wv > 0.3 && wv < 0.8 {
+        if y < -0.6 && 0.227 / sz >= 2.0 && wu > 0.25 && wu < 0.75 && wv > 0.3 && wv < 0.8 {
             let lit = hash(id ^ (z * 2.2) as u32, ((y + 3.0) * 2.6) as u32) < 0.35;
-            c = if lit { Rgb(1.0, 0.78, 0.45).scale(0.55) } else { Rgb(0.03, 0.03, 0.05) };
-        }
-        // Máquina expendedora, en la pared derecha, cerca.
-        if side > 0.0 && (2.0..2.7).contains(&z) && y > -0.95 {
-            let face = Rgb(0.80, 0.90, 1.0).scale(0.75 * self.power().max(0.3));
-            let (u, v) = ((z - 2.0) / 0.7, (y + 0.95) / (EYE + 0.95));
-            c = if v < 0.55 && u > 0.1 && u < 0.9 && ((u * 5.0).fract() < 0.75) && ((v * 6.0).fract() < 0.6) {
-                [Rgb(1.0, 0.3, 0.3), Rgb(0.3, 0.6, 1.0), Rgb(1.0, 0.85, 0.3), Rgb(0.4, 1.0, 0.5)][((u * 5.0) as usize + (v * 6.0) as usize) % 4].scale(0.8)
-            } else if v > 0.75 {
-                Rgb(0.15, 0.15, 0.18)
-            } else {
-                face
+            let top = wv - 0.3 < 2.6 * sy;
+            c = match (lit, top) {
+                (true, true) => Rgb(1.0, 0.88, 0.60).scale(0.7),
+                (true, false) => Rgb(1.0, 0.72, 0.40).scale(0.55),
+                (false, true) => Rgb(0.10, 0.10, 0.16),
+                (false, false) => Rgb(0.03, 0.03, 0.05),
             };
         }
-        // Cañería que baja por la pared izquierda.
-        if side < 0.0 && (z - 4.6).abs() < 0.05 {
-            c = Rgb(0.18, 0.18, 0.2);
+        // Máquina expendedora, en la pared derecha, cerca: marco, vitrina con hileras de latas
+        // (de cerca, lata por lata) y la bandeja abajo.
+        if side > 0.0 && (2.0..2.7).contains(&z) && y > -0.95 {
+            let power = self.power().max(0.3);
+            let (u, v) = ((z - 2.0) / 0.7, (y + 0.95) / (EYE + 0.95));
+            let cans = [Rgb(1.0, 0.3, 0.3), Rgb(0.3, 0.6, 1.0), Rgb(1.0, 0.85, 0.3), Rgb(0.4, 1.0, 0.5)];
+            let (cu, cv) = ((u - 0.12) / 0.76 * 4.0, v / 0.55 * 5.0);
+            c = if z - 2.0 < sz || 2.7 - z < sz || y + 0.95 < sy {
+                Rgb(0.20, 0.22, 0.26)
+            } else if v < 0.55 && u > 0.12 && u < 0.88 {
+                if cv.fract() > 0.6 {
+                    Rgb(0.85, 0.92, 1.0).scale(0.55 * power)
+                } else if 0.7 / sz < 12.0 {
+                    cans[cv as usize % 4].scale(0.8 * power)
+                } else if cu.fract() < 0.7 {
+                    cans[(cu as usize + cv as usize) % 4].scale(0.8 * power)
+                } else {
+                    Rgb(0.85, 0.92, 1.0).scale(0.55 * power)
+                }
+            } else if v > 0.78 {
+                Rgb(0.12, 0.12, 0.15)
+            } else {
+                Rgb(0.80, 0.90, 1.0).scale(0.75 * power)
+            };
         }
-        // Lo de cerca queda en penumbra; los letreros iluminan alrededor.
-        c = c.scale(0.55 + 0.45 * smoothstep(0.5, 3.0, z)).add(Self::spill(signs, Some(side), 0.0, z, y), 1.0);
-        match self.sign_at(signs, side, z, y) {
+        // Cañería que baja por la pared izquierda: un px.
+        if side < 0.0 && (z - 4.6).abs() < (sz * 0.5).max(0.05) {
+            c = Rgb(0.20, 0.20, 0.22);
+        }
+        // Lo de cerca queda en penumbra, edificio por edificio; los letreros iluminan
+        // alrededor.
+        let shade = match seg {
+            0 => 0.75,
+            1 => 0.9,
+            _ => 1.0,
+        };
+        c = c.scale(shade).add(Self::spill(signs, Some(side), 0.0, z, y), 1.0);
+        match self.sign_at(signs, side, z, y, sz, sy) {
             Some((neon, k)) => Rgb(0.03, 0.02, 0.04).add(neon, k),
             None => c,
         }
@@ -328,33 +398,58 @@ impl Alley {
     fn draw_lanterns(&self, canvas: &mut Canvas) {
         let (w, h) = (canvas.w as f32, canvas.px_h() as f32);
         let power = self.power();
+        let time = (self.time * 8.0).floor() / 8.0;
         for (i, z) in [1.6f32, 3.4, 5.2, 7.0, 9.4, 11.8].into_iter().enumerate() {
             for side in [-1.0f32, 1.0] {
                 if hash(self.seed ^ i as u32, side as i32 as u32) < 0.3 {
                     continue;
                 }
-                let swing = 0.05 * (self.time * 1.3 + i as f32 + side).sin();
+                let swing = 0.05 * (time * 1.3 + i as f32 + side).sin();
                 let (cx, cy) = Self::project(side * (HALF_WIDTH - 0.18) + swing, -1.15, z, w, h);
-                let r = (0.13 / z * h * FOCAL).max(0.8);
-                let glow = Rgb(1.0, 0.35, 0.2);
-                for y in (cy - r * 1.3) as i32..=(cy + r * 1.3) as i32 {
-                    for x in (cx - r) as i32..=(cx + r) as i32 {
-                        let d = ((x as f32 + 0.5 - cx) / r).powi(2) + ((y as f32 + 0.5 - cy) / (r * 1.3)).powi(2);
-                        if d <= 1.0 {
-                            let band = if ((y as f32 - cy) / (r * 0.4)).fract().abs() < 0.2 { 0.75 } else { 1.0 };
-                            canvas.solid(x, y, Rgb(0.85, 0.15, 0.10).scale((0.3 + 0.7 * power) * band).add(Rgb(1.0, 0.8, 0.5), 0.25 * power * (1.0 - d)));
+                let (cx, cy) = (cx.round(), cy.round());
+                let r = (0.13 / z * h * FOCAL).max(1.0);
+                let (rx, ry) = (r, r * 1.3);
+                // Halo en dos anillos (los de muy lejos, sin halo: solo el farol).
+                let halo = if r < 1.5 { 0.0 } else { r * 2.6 };
+                for y in (cy - halo) as i32..=(cy + halo) as i32 {
+                    for x in (cx - halo) as i32..=(cx + halo) as i32 {
+                        let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt() / halo;
+                        if d < 1.0 {
+                            canvas.glow(x, y, Rgb(1.0, 0.35, 0.2), power * if d < 0.6 { 0.10 } else { 0.05 });
                         }
                     }
                 }
-                // Halo alrededor.
-                let halo = (r * 3.0) as i32;
-                for y in -halo..=halo {
-                    for x in -halo..=halo {
-                        let d = ((x * x + y * y) as f32).sqrt() / halo.max(1) as f32;
-                        if d < 1.0 {
-                            canvas.glow(cx as i32 + x, cy as i32 + y, glow, 0.10 * power * (1.0 - d).powi(2));
+                // Papel rojo que brilla por dentro: claro al centro, oscuro en el borde, con
+                // costillas de un px si cabe.
+                for y in (cy - ry).floor() as i32..=(cy + ry).ceil() as i32 {
+                    for x in (cx - rx).floor() as i32..=(cx + rx).ceil() as i32 {
+                        let (u, v) = ((x as f32 + 0.5 - cx) / rx, (y as f32 + 0.5 - cy) / ry);
+                        let d = u * u + v * v;
+                        if d > 1.0 {
+                            continue;
                         }
+                        let mut tone = if d < 0.25 {
+                            Rgb(1.0, 0.62, 0.38)
+                        } else if d < 0.65 {
+                            Rgb(0.92, 0.26, 0.15)
+                        } else {
+                            Rgb(0.55, 0.10, 0.08)
+                        };
+                        if ry >= 4.0 && on_grid(v + 1.0, 0.5, 1.0 / ry) && v.abs() < 0.9 {
+                            tone = tone.scale(0.7);
+                        }
+                        canvas.solid(x, y, tone.scale(0.3 + 0.7 * power));
                     }
+                }
+                // Tapas negras arriba y abajo, y el cordón.
+                let cap = Rgb(0.04, 0.03, 0.03);
+                let half = (rx * 0.5).round() as i32;
+                for x in -half..=half {
+                    canvas.solid(cx as i32 + x, (cy - ry).round() as i32, cap);
+                    canvas.solid(cx as i32 + x, (cy + ry).round() as i32, cap);
+                }
+                for k in 1..=(ry * 0.6).ceil() as i32 {
+                    canvas.solid(cx as i32, (cy - ry).round() as i32 - k, cap);
                 }
             }
         }
@@ -444,73 +539,113 @@ impl Scene for Alley {
                 let (dx, dy) = ((x as f32 + 0.5 - vx) / f, (y as f32 + 0.5 - vy) / f);
                 match self.trace(dx, dy) {
                     Hit::Sky => {
-                        let v = (y as f32 / vy).clamp(0.0, 1.0);
+                        // Cielo en cuatro franjas.
+                        let v = ((y as f32 / vy).clamp(0.0, 1.0) * 4.0).floor().min(3.0) / 3.0;
                         canvas.solid(x, y, sky_top.mix(sky_low, v));
                     }
                     Hit::Wall(side, z, wy) => {
-                        // Lo lejano se pierde en la bruma de la calle del fondo.
-                        let fog = smoothstep(3.0, FAR, z) * 0.6;
-                        let c = self.wall_color(&signs, side, z, wy).mix(street.scale(0.25), fog);
-                        canvas.solid(x, y, c);
+                        let unit = f / z;
+                        let mut c = self.wall_color(&signs, side, z, wy, unit);
+                        // El borde del techo, con la luz del cielo.
+                        if wy - self.roof(side, z) < 1.0 / unit {
+                            c = c.add(sky_low, 0.6);
+                        }
+                        // Lo lejano se pierde en la bruma de la calle del fondo, a escalones.
+                        let fog = (smoothstep(3.0, FAR, z) * 4.0).round() / 4.0 * 0.6;
+                        canvas.solid(x, y, c.mix(street.scale(0.25), fog));
                     }
                     Hit::End(ex, ey) => {
                         let k = (1.0 - ex.abs() / HALF_WIDTH).max(0.0) * smoothstep(-2.0, 0.6, ey);
+                        let k = (k * 4.0).round() / 4.0;
                         canvas.solid(x, y, street.scale(0.25 + 0.5 * k * self.power().max(0.4)));
                     }
                     Hit::Floor(fx, z) => floor_px.push((x, y, fx, z)),
                 }
             }
         }
-        // Suelo mojado: refleja lo que hay sobre la línea donde se junta con la pared, con
-        // ondas de las gotas y charcos más brillantes que el asfalto.
-        let asphalt = Rgb(0.025, 0.025, 0.03);
+        // Suelo mojado: refleja lo que hay sobre la línea donde se junta con la pared. Los
+        // charcos (de borde limpio) reflejan bastante; el asfalto, apenas. Las gotas abren
+        // anillos de un px, a saltos.
+        let asphalt = Rgb(0.05, 0.05, 0.065);
+        let held = (self.time * 12.0).floor() / 12.0;
+        let s = self.seed as f32 * 0.001;
         for &(x, y, fx, z) in &floor_px {
             let dx = (x as f32 + 0.5 - vx) / f;
             // Donde la pared (o el fondo) toca el suelo en esta columna.
             let junction = vy + f * EYE * (dx.abs() / HALF_WIDTH).max(1.0 / FAR);
-            // Solo se refleja lo que no es suelo (lo de arriba de la junta).
-            let mut ry = (junction - (y as f32 - junction)).min(junction - 1.0);
-            // Las ondas mueven el reflejo.
-            let mut wobble = 0.0;
-            for r in &self.ripples {
-                let d = ((fx - r.x).powi(2) + ((z - r.z) * 0.6).powi(2)).sqrt();
-                let front = r.age * 0.5;
-                let k = (1.0 - (d - front).abs() / 0.06).max(0.0) * (1.0 - r.age / 1.2);
-                wobble += k;
-            }
-            ry = (ry + wobble * 2.0 * (self.time * 20.0).sin()).min(junction - 1.0);
-            // Charcos: reflejan bastante; el asfalto alrededor, apenas.
-            let puddle = 0.12 + 0.43 * smoothstep(0.45, 0.65, hash((fx * 3.0 + 10.0) as u32 ^ self.seed, (z * 1.5) as u32));
+            let ry = (2.0 * junction - y as f32).min(junction - 1.0);
+            let blob = (fx * 4.1 + s).sin() + (z * 2.3 + fx * 1.7).sin() + (z * 1.1 - fx * 3.3 + s).sin();
+            let k = if blob > 0.9 {
+                if z < 7.0 { 0.5 } else { 0.35 }
+            } else {
+                0.10
+            };
             let reflected = canvas.pixel(x, ry as i32).unwrap_or(asphalt);
-            let c = asphalt
-                .mix(reflected, puddle * (1.0 - smoothstep(4.0, FAR, z) * 0.5))
-                .add(Self::spill(&signs, None, fx, z, EYE), 0.6)
-                .add(Rgb::WHITE, 0.12 * wobble.min(1.0));
+            let mut c = asphalt.mix(reflected, k).add(Self::spill(&signs, None, fx, z, EYE), 0.6);
+            // El borde mojado donde el suelo toca la pared: una raya de un px.
+            if y as f32 + 0.5 - junction < 1.0 && dx.abs() / HALF_WIDTH > 1.0 / FAR {
+                c = c.add(Rgb(0.5, 0.55, 0.7), 0.12);
+            }
+            // Lo que abarca este px en el suelo: de lado y en profundidad.
+            let (across, deep) = (z / f, z * z / (EYE * f));
+            for r in &self.ripples {
+                let age = (r.age * 12.0).floor() / 12.0;
+                if !(0.0..0.8).contains(&age) {
+                    continue;
+                }
+                // Lejos, donde una fila abarca mucho suelo, el anillo no cabe: solo la salpicadura,
+                // un px al caer.
+                let hit = if deep > 0.12 {
+                    age < 0.25 && (fx - r.x).abs() < across * 0.5 && (z - r.z).abs() < deep * 0.5
+                } else {
+                    let d = ((fx - r.x).powi(2) + ((z - r.z) * 0.6).powi(2)).sqrt();
+                    (d - age * 0.22).abs() < across.max(deep * 0.6) * 0.6
+                };
+                if hit {
+                    c = c.add(Rgb(0.75, 0.80, 0.95), if age < 0.4 { 0.22 } else { 0.12 });
+                }
+            }
             canvas.solid(x, y, c);
         }
         self.draw_wires(canvas);
         self.draw_lanterns(canvas);
         self.draw_cat(canvas);
         // Vapor de la rejilla.
+        // Vapor de la rejilla: nubecitas de dos tonos que se van apagando a saltos. Donde se
+        // juntan vale la más densa (no se suman), para que no se vuelva una mancha blanca.
+        let (cw, ch) = (canvas.w as i32, canvas.px_h() as i32);
+        let mut steam = vec![0.0f32; (cw * ch) as usize];
         for p in &self.steam {
             let (sx, sy) = Self::project(p.x, p.y, 2.8, w, h);
-            let k = (1.0 - p.age / 3.0) * 0.25;
-            let r = (1.0 + p.age) as i32;
+            let fade = ((1.0 - p.age / 3.0) * 2.0).ceil() / 2.0;
+            let r = (1.0 + p.age).round() as i32;
             for dy in -r..=r {
                 for dx in -r..=r {
+                    let (x, y) = (sx.round() as i32 + dx, sy.round() as i32 + dy);
                     let d = ((dx * dx + dy * dy) as f32).sqrt() / (r as f32 + 0.5);
-                    canvas.paint(sx as i32 + dx, sy as i32 + dy, Rgb(0.75, 0.75, 0.8), k * (1.0 - d).max(0.0));
+                    if d < 1.0 && (0..cw).contains(&x) && (0..ch).contains(&y) {
+                        let k = &mut steam[(y * cw + x) as usize];
+                        *k = k.max(fade * if d < 0.5 { 0.22 } else { 0.11 });
+                    }
                 }
             }
         }
-        // Lluvia: trazos finos y oblicuos, que se ven contra la luz.
-        let drops = (w * h * 0.012) as u32;
+        for (i, &k) in steam.iter().enumerate() {
+            if k > 0.0 {
+                canvas.paint(i as i32 % cw, i as i32 / cw, Rgb(0.75, 0.75, 0.8), k);
+            }
+        }
+        // Lluvia: trazos de cuatro px, oblicuos, que avanzan 12 veces por segundo.
+        let drops = (w * h * 0.006) as u32;
         for i in 0..drops {
             let speed = 1.2 + hash(i, 2);
-            let x = (hash(i, 1) * w + self.time * 3.0) % w;
-            let y = ((hash(i, 3) + self.time * speed) % 1.0) * h;
-            for k in 0..3 {
-                canvas.paint(x as i32 - k / 2, y as i32 - k, Rgb(0.65, 0.70, 0.85), 0.22 - 0.05 * k as f32);
+            let x = (hash(i, 1) * w + held * 3.0) % w;
+            let y = ((hash(i, 3) + held * speed) % 1.0) * h;
+            // Un solo tono por gota (el del fondo donde cae, aclarado): un trazo parejo.
+            let Some(under) = canvas.pixel(x as i32, y as i32) else { continue };
+            let drop = under.mix(Rgb(0.70, 0.75, 0.90), 0.30);
+            for k in 0..4 {
+                canvas.solid(x as i32 - k / 2, y as i32 - k, drop);
             }
         }
         if self.climax > 0.05 {

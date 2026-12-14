@@ -10,8 +10,8 @@
 //! juntas de un px solo donde caben, la luz de los letreros en anillos y la bruma del fondo en
 //! cuatro escalones. Los letreros se simplifican con la distancia (barra, borde y trazo, o
 //! letras de bloques), los faroles van en tres tonos con costillas y tapas, los charcos
-//! tienen borde limpio y las gotas abren anillos de un px. La lluvia son trazos de cuatro px y
-//! lo que se mueve va a saltos (8 a 12 veces por segundo).
+//! tienen borde limpio y las gotas abren anillos de un px (de lejos, rayitas). La lluvia son
+//! trazos de cuatro px y lo que se mueve va a saltos (8 a 12 veces por segundo).
 
 use crate::analysis::Bands;
 use crate::canvas::Canvas;
@@ -593,10 +593,10 @@ impl Scene for Alley {
                 if !(0.0..0.8).contains(&age) {
                     continue;
                 }
-                // Lejos, donde una fila abarca mucho suelo, el anillo no cabe: solo la salpicadura,
-                // un px al caer.
+                // Lejos, donde una fila abarca mucho suelo, el anillo no cabe: se ve de canto, como
+                // una rayita que se alarga.
                 let hit = if deep > 0.12 {
-                    age < 0.25 && (fx - r.x).abs() < across * 0.5 && (z - r.z).abs() < deep * 0.5
+                    (z - r.z).abs() < deep * 0.5 && (fx - r.x).abs() <= (age * 0.22).max(across * 0.5)
                 } else {
                     let d = ((fx - r.x).powi(2) + ((z - r.z) * 0.6).powi(2)).sqrt();
                     (d - age * 0.22).abs() < across.max(deep * 0.6) * 0.6

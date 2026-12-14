@@ -653,10 +653,37 @@ impl Scenery {
             return;
         }
         let floor = if self.bare { canvas.px_h() as f32 } else { view.ground };
-        let (w, sky) = (canvas.w as f32 * 2.0, floor * 2.0);
-        let drops = (canvas.w as f32 * 1.6 * amount * (0.5 + 0.9 * self.bands.intensity)) as u32;
         let slant = 0.25 + 0.9 * self.wind();
         let color = self.atm.sky_bottom.mix(Rgb(0.70, 0.80, 0.95), 0.65);
+        if self.pixel {
+            // En pixel art: trazos de px de un solo tono (el del fondo donde cae, aclarado), que
+            // caen a saltos, 12 veces por segundo.
+            let w = canvas.w as f32;
+            let time = (self.time * 12.0).floor() / 12.0;
+            let drops = (canvas.w as f32 * 0.8 * amount * (0.5 + 0.9 * self.bands.intensity)) as u32;
+            for i in 0..drops {
+                // Dos números bien revueltos por gota: con una sola multiplicación quedarían en
+                // una grilla y las gotas se alinearían en diagonales.
+                let mix = |mut h: u32| {
+                    h ^= h >> 16;
+                    h = h.wrapping_mul(0x85EB_CA6B);
+                    h ^= h >> 13;
+                    h = h.wrapping_mul(0xC2B2_AE35);
+                    (h ^ (h >> 16)) >> 8
+                };
+                let (a, b) = (mix(i.wrapping_mul(0x9E37_79B1) ^ 0x68E3_1DA4) as f32 / (1 << 24) as f32, mix(i.wrapping_mul(0x27D4_EB2F) ^ 0x1656_67B1) as f32 / (1 << 24) as f32);
+                let y = (b + time * (1.1 + 0.6 * b)).fract() * floor;
+                let x = (a * (w + floor * slant) - floor * slant + y * slant).rem_euclid(w);
+                let Some(under) = canvas.pixel(x as i32, y as i32) else { continue };
+                let drop = under.mix(color, 0.45 * amount.min(1.0));
+                for j in 0..2 + (b * 2.0) as i32 {
+                    canvas.paint((x - j as f32 * slant).round() as i32, y as i32 - j, drop, 1.0);
+                }
+            }
+            return;
+        }
+        let (w, sky) = (canvas.w as f32 * 2.0, floor * 2.0);
+        let drops = (canvas.w as f32 * 1.6 * amount * (0.5 + 0.9 * self.bands.intensity)) as u32;
         for i in 0..drops {
             // Posición pseudoaleatoria fija por gota; el tiempo solo la hace caer.
             let seed = i.wrapping_mul(2654435761);

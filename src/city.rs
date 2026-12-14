@@ -4,8 +4,11 @@
 //! el avance; cada piso escucha una banda (graves abajo, agudos arriba), las balizas laten
 //! con el pulso y los clímax lanzan fuegos artificiales.
 //!
-//! Con el pase de pixel art (método pixelcore): cielo en ocho franjas con el clima en modo
-//! pixel, y todo el cuadro a escalones fijos de color.
+//! Dibujada como pixel art (método pixelcore): cielo en ocho franjas con el clima en modo
+//! pixel; edificios con el canto que mira a la luz más claro, el otro más oscuro, el muro en
+//! tres tramos, ventanas de 2 × 1 (atrás, de 1 × 2) que se encienden enteras, cornisa,
+//! locales encendidos en la planta baja y estanques de agua en las azoteas planas. En la
+//! vereda, faroles con su charco de luz; los fuegos artificiales son chispas de px con cola.
 
 use std::f32::consts::TAU;
 
@@ -224,30 +227,51 @@ impl City {
         let warm = Rgb(1.0, 0.82, 0.46);
         let lit_share = 0.16 + 0.42 * bands.intensity + 0.25 * self.climax_pulse;
         let tick = (self.time * 2.0) as u32;
-        let step = if b.back { 3 } else { 2 };
-
+        // Ventanas: adelante de 2 × 1 con pilares de un px; atrás, de 1 × 2 y más escasas.
+        let (win_w, win_h, col_step, row_step) = if b.back { (1, 2, 2, 3) } else { (2, 1, 3, 2) };
+        // Adelante, la planta baja es de locales (dos filas) y encima una cornisa.
+        let base = if b.back { 1 } else { 3 };
+        let shop = warm.mix(pal.accent, 0.35);
         for j in 0..tall {
-            // `floor`: piso contado desde la calle; el edificio sube ya terminado.
+            // `floor`: fila contada desde la calle; el edificio sube ya terminado.
             let floor = j;
             let v = floor as f32 / full as f32;
             let y = ground as i32 - 1 - j;
             let heard = if v < 0.34 { bands.bass } else if v < 0.67 { bands.mid } else { bands.treble };
+            // El muro en tres tramos, más claro arriba (le da más el cielo).
+            let tone = if v > 0.66 { 1.08 } else if v > 0.33 { 1.0 } else { 0.92 };
             for i in -half..=half {
-                let mut color = if i == -half && !b.back { wall.scale(1.25) } else { wall.scale(1.0 - 0.10 * v) };
-                let window = i > -half && i < half && (i + half) % step == 1 && floor % 2 == 1 && floor < full - 1;
-                if window {
-                    let (col, row) = ((i + half) as u32, floor as u32);
-                    let mut lit = hash(b.seed, col, row) < lit_share;
+                let mut color = if j == tall - 1 {
+                    // Cornisa de la azotea.
+                    wall.scale(1.3).mix(haze, 0.15)
+                } else if i == -half && !b.back {
+                    wall.scale(1.3)
+                } else if i == half && !b.back {
+                    wall.scale(0.72)
+                } else {
+                    wall.scale(tone)
+                };
+                let (ci, rj) = (i + half - 1, floor - base);
+                if !b.back && floor < 2 && i.abs() < half {
+                    // Locales: vitrinas encendidas y una puerta oscura al medio.
+                    color = if i == 0 { Rgb(0.03, 0.03, 0.05) } else { color.mix(shop, (0.25 + 0.5 * night).min(0.8)) };
+                } else if !b.back && floor == 2 {
+                    color = wall.scale(1.18);
+                } else if ci >= 0 && i < half && ci % col_step < win_w && rj >= 0 && rj % row_step < win_h && floor < full - 2 && j < tall - 1 {
+                    // La ventana entera (sus 2 px) comparte estado.
+                    let (col, row) = ((ci / col_step) as u32, (rj / row_step) as u32);
+                    let mut lit = hash(b.seed, col, row) < lit_share * if b.back { 0.6 } else { 1.0 };
                     // Con los platillos, algunas ventanas cambian de estado.
                     if hash(b.seed ^ tick, col, row) < 0.03 + 0.10 * self.hat_pulse {
                         lit = !lit;
                     }
                     if lit {
-                        let tone = if hash(b.seed, row, col) < 0.7 { warm.mix(pal.accent, 0.30) } else { pal.petal_light };
+                        let tint = if hash(b.seed, row, col) < 0.7 { warm.mix(pal.accent, 0.30) } else { pal.petal_light };
                         let glow = (0.30 + 0.70 * heard + 0.30 * self.beat_pulse) * if b.back { 0.55 } else { 1.0 };
-                        color = color.mix(tone, (glow * night).clamp(0.0, 1.0));
+                        // En tres escalones de luz.
+                        color = color.mix(tint, ((glow * night).clamp(0.0, 1.0) * 3.0).round() / 3.0);
                     } else {
-                        color = color.scale(0.72);
+                        color = color.scale(0.65);
                     }
                 }
                 canvas.blend(cx + i, y, color, 1.0);
@@ -259,34 +283,57 @@ impl City {
 
         // Remate de la azotea.
         let top = ground as i32 - tall;
+        let beacon = ((night * (0.25 + 0.75 * self.beat_pulse)) * 3.0).round() / 3.0;
         match b.roof {
             1 => {
                 let mast = (full / 5).clamp(2, 7);
                 for k in 1..=mast {
                     canvas.blend(cx, top - k, wall.scale(1.3), 1.0);
                 }
-                // Baliza: late con el pulso.
-                let beacon = night * (0.25 + 0.75 * self.beat_pulse);
-                for (dx, dy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
-                    canvas.glow(cx + dx, top - mast - 1 + dy, Rgb(1.0, 0.18, 0.14), beacon * if dx == 0 && dy == 0 { 1.0 } else { 0.35 });
+                // Baliza: late con el pulso, en cruz cuando brilla.
+                let red = Rgb(1.0, 0.18, 0.14);
+                canvas.blend(cx, top - mast - 1, Rgb(0.25, 0.05, 0.05).mix(red, beacon), 1.0);
+                if beacon > 0.5 {
+                    for (dx, dy) in [(1, 0), (-1, 0), (0, -1)] {
+                        canvas.glow(cx + dx, top - mast - 1 + dy, red, 0.35);
+                    }
                 }
             }
             2 => {
-                for k in 1..=3 {
-                    for i in -(half - 1).max(1)..=(half - 1).max(1) {
-                        canvas.blend(cx + i, top - k, wall.scale(0.92), 1.0);
+                // Dos escalones, cada uno con su cornisa.
+                for (k, inset) in [(1, 1), (2, 1), (3, 1), (4, half / 2 + 1), (5, half / 2 + 1)] {
+                    let span = (half - inset).max(1);
+                    let last = k == 3 || k == 5;
+                    for i in -span..=span {
+                        canvas.blend(cx + i, top - k, if last { wall.scale(1.25) } else { wall.scale(0.92) }, 1.0);
                     }
                 }
             }
             3 => {
                 for k in 1..=half.min(6) {
                     for i in -(half - k)..=(half - k) {
-                        canvas.blend(cx + i, top - k, wall.scale(1.05), 1.0);
+                        canvas.blend(cx + i, top - k, if i == -(half - k) { wall.scale(1.25) } else { wall.scale(1.05) }, 1.0);
                     }
                 }
-                canvas.glow(cx, top - half.min(6) - 1, pal.accent, night * (0.3 + 0.7 * bands.treble));
+                let tip = ((night * (0.3 + 0.7 * bands.treble)) * 3.0).round() / 3.0;
+                canvas.blend(cx, top - half.min(6) - 1, wall.mix(pal.accent, tip), 1.0);
             }
-            _ => {}
+            _ => {
+                // Estanque de agua sobre patas, en las azoteas anchas.
+                if half >= 3 {
+                    let tx = cx + if b.seed.is_multiple_of(2) { -half + 2 } else { half - 4 };
+                    let wood = Rgb(0.22, 0.14, 0.09).mix(wall, 0.4);
+                    for (dx, dy) in [(0, 1), (2, 1)] {
+                        canvas.blend(tx + dx, top - dy, wall.scale(0.8), 1.0);
+                    }
+                    for dy in 2..=3 {
+                        for dx in 0..3 {
+                            canvas.blend(tx + dx, top - dy, if dx == 0 { wood.scale(1.25) } else { wood }, 1.0);
+                        }
+                    }
+                    canvas.blend(tx + 1, top - 4, wood.scale(0.8), 1.0);
+                }
+            }
         }
     }
 
@@ -294,18 +341,54 @@ impl City {
         let (w, h) = (canvas.w as i32, canvas.px_h() as i32);
         let atm = self.scenery.atmosphere();
         let k = self.presence();
+        let night = 1.0 - 0.80 * atm.daylight;
         let asphalt = Rgb(0.04, 0.04, 0.06).mix(Rgb(0.20, 0.21, 0.24), atm.daylight * 0.8);
         // Mojada con la lluvia: refleja un poco el cielo y las ventanas.
         let wet = asphalt.mix(self.scenery.sky(1.0), 0.15 + 0.30 * atm.rain).add(pal.accent, 0.05 * atm.rain * self.bands.level);
+        let curb = wet.scale(1.6).add(Rgb(0.05, 0.05, 0.06), 1.0);
+        let held = (self.traffic * 8.0).floor() / 8.0;
         for y in ground as i32..h {
             for x in 0..w {
-                let dash = y == ground as i32 + (STREET as i32) / 2 && (x + (self.traffic * 3.0) as i32).rem_euclid(8) < 3;
-                canvas.blend(x, y, if dash { wet.add(Rgb::WHITE, 0.10) } else { wet }, 1.0);
+                let row = y - ground as i32;
+                let dash = row == (STREET as i32) / 2 && (x + (held * 3.0) as i32).rem_euclid(8) < 3;
+                let c = if row == 0 {
+                    curb
+                } else if dash {
+                    wet.add(Rgb::WHITE, 0.10)
+                } else {
+                    wet
+                };
+                canvas.blend(x, y, c, 1.0);
             }
         }
-        // Autos: un faro blanco adelante y una luz roja atrás.
+        // Faroles en la vereda: poste de un px, la lámpara y su charco de luz en dos anillos.
+        let lamp = Rgb(1.0, 0.86, 0.55);
+        let pole = Rgb(0.10, 0.10, 0.13);
+        let tall = ((ground * 0.12).round() as i32).clamp(3, 9);
+        let gap = 24;
+        let lit = (night * 3.0).round() / 3.0 * k;
+        for n in 0..=w / gap {
+            let x = n * gap + gap / 2;
+            let base = ground as i32;
+            for dy in 1..=tall {
+                canvas.blend(x, base - dy, pole, k);
+            }
+            canvas.blend(x + 1, base - tall, pole, k);
+            canvas.blend(x + 1, base - tall + 1, Rgb(0.25, 0.22, 0.18).mix(lamp, lit), k);
+            if lit > 0.0 {
+                for dx in -3..=4 {
+                    let ring = if (dx as f32 - 0.5).abs() < 2.0 { 0.18 } else { 0.08 };
+                    canvas.glow(x + dx, base, lamp, ring * lit);
+                }
+                for (dx, dy) in [(0, 0), (2, 0), (1, -1), (1, 1)] {
+                    canvas.glow(x + dx, base - tall + 1 + dy, lamp, 0.20 * lit);
+                }
+            }
+        }
+        // Autos: carrocería de tres px, un faro blanco adelante con su haz en dos escalones y
+        // una luz roja atrás.
         for (n, car) in self.cars.iter().enumerate() {
-            let x = ((car.phase + self.traffic * car.speed).rem_euclid(1.0) * (w as f32 + 8.0)) as i32 - 4;
+            let x = ((car.phase + held * car.speed).rem_euclid(1.0) * (w as f32 + 8.0)) as i32 - 4;
             let y = ground as i32 + if car.speed > 0.0 { 1 } else { (STREET as i32 - 1).max(1) };
             let dir = if car.speed > 0.0 { 1 } else { -1 };
             let body = [pal.petal, pal.accent, pal.leaf][n % 3].scale(0.55);
@@ -313,7 +396,9 @@ impl City {
                 canvas.blend(x - dir * i, y, body, k);
             }
             canvas.blend(x + dir, y, Rgb(1.0, 0.96, 0.80), k);
-            canvas.glow(x + dir * 2, y, Rgb(1.0, 0.96, 0.80), 0.35 * k * (1.0 - 0.7 * atm.daylight));
+            let beam = k * (1.0 - 0.7 * atm.daylight);
+            canvas.glow(x + dir * 2, y, Rgb(1.0, 0.96, 0.80), 0.30 * beam);
+            canvas.glow(x + dir * 3, y, Rgb(1.0, 0.96, 0.80), 0.12 * beam);
             canvas.blend(x - dir * 3, y, Rgb(0.95, 0.12, 0.10), k * 0.9);
         }
     }
@@ -325,27 +410,30 @@ impl City {
             let color = [pal.petal_light, pal.accent, pal.petal][burst.tint as usize % 3].mix(Rgb::WHITE, 0.25);
             let (cx, cy) = (burst.x * w, burst.y * ground);
             let reach = ground * 0.26 * burst.size;
-            let fade = (1.0 - t).powf(1.3);
-            // Destello al estallar.
+            // Se apaga en tres escalones.
+            let fade = ((1.0 - t).powf(1.3) * 3.0).ceil() / 3.0;
+            // Destello al estallar: dos anillos.
             if t < 0.15 {
-                let flash = 1.0 - t / 0.15;
-                for dy in -4i32..=4 {
-                    for dx in -4i32..=4 {
-                        canvas.glow(cx as i32 + dx, cy as i32 + dy, color, 0.5 * flash * (-((dx * dx + dy * dy) as f32) / 6.0).exp());
+                for dy in -3i32..=3 {
+                    for dx in -3i32..=3 {
+                        let d = ((dx * dx + dy * dy) as f32).sqrt();
+                        let k = if d < 1.5 { 0.5 } else if d < 3.2 { 0.2 } else { 0.0 };
+                        canvas.glow(cx as i32 + dx, cy as i32 + dy, color, k);
                     }
                 }
             }
+            // Chispas de px: la cabeza clara y una cola de dos px que se oscurece; caen con
+            // la gravedad.
             let rays = 18;
             for ray in 0..rays {
                 let angle = ray as f32 / rays as f32 * TAU + hash(burst.seed, ray, 0) * 0.3;
                 let power = 0.65 + 0.35 * hash(burst.seed, ray, 1);
-                // Cada chispa deja una cola corta y cae con la gravedad.
-                for tail in 0..5 {
-                    let u = (t - tail as f32 * 0.025).max(0.0);
+                for (tail, tone) in [color.add(Rgb::WHITE, 0.35), color, color.scale(0.5)].into_iter().enumerate() {
+                    let u = (t - tail as f32 * 0.03).max(0.0);
                     let r = reach * power * (1.0 - (-4.0 * u).exp());
                     let (x, y) = (cx + angle.cos() * r, cy + angle.sin() * r + reach * 0.55 * u * u);
                     if y < ground - 1.0 {
-                        canvas.dot_over((x * 2.0) as i32, (y * 2.0) as i32, color, fade * (1.0 - tail as f32 * 0.18));
+                        canvas.paint(x.round() as i32, y.round() as i32, tone, fade);
                     }
                 }
             }

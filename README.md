@@ -864,9 +864,9 @@ Siempre es de noche, aunque el resto de las escenas siga el ánimo o la hora.
 
 | Señal | Qué hace |
 | --- | --- |
-| Tempo e intensidad | La velocidad: rayas más largas mientras más rápido |
+| Tempo e intensidad | La velocidad: rayas más largas mientras más rápido, y el indicador del tablero sube de verde a rojo |
 | Bombo | Un empujón |
-| Pulso | Un anillo de luz que viene hacia la nave |
+| Pulso | Un anillo de luz que viene hacia la nave; el radar lo marca con un punto que se acerca al centro |
 | Cambio de sección | El túnel cambia de color |
 | **Clímax** | El salto: destello blanco y rayas larguísimas |
 | Graves, medios, agudos | Las tres filas de luces del tablero |
@@ -1023,13 +1023,15 @@ flowchart LR
   tallos, hojas, zarcillos y pasto; glifos (`• ✦ ✧ ❀ ✿ ❁ ░▒▓█`) para polen, estrellas y
   tierra.
 - **Pixel art.** Jardín, fogata, sistema solar, fondo del mar, aurora boreal, bosque,
-  tormenta, desierto, pueblo nevado y océano siguen el método de
-  [pixelcore](https://github.com/xikhar/pixelcore) (la skill está en `.claude/skills/pixelcore`):
-  planos con neblina, rampas de pocos tonos por material, una luz con causa que sube
-  escalones enteros (el fuego, el sol, la superficie del mar), grupos de px en vez de
-  puntos sueltos, colores a escalones fijos y lo que se anima a saltos, 8 por segundo. De
-  paso pesan menos en la terminal: el jardín y el sistema solar bajaron de unos 38 KB a
-  10–12 KB por cuadro. Casi todas las demás pasaron por un pase más liviano: el cielo en
+  tormenta, desierto, pueblo nevado, océano, synthwave, callejón, hiperespacio y ciudad
+  siguen el método de [pixelcore](https://github.com/xikhar/pixelcore) (la skill está en
+  `.claude/skills/pixelcore`): planos con neblina, rampas de pocos tonos por material, una
+  luz con causa que sube escalones enteros (el fuego, el sol, la superficie del mar, los
+  letreros de neón), grupos de px en vez de puntos sueltos, colores a escalones fijos y lo
+  que se anima a saltos, 8 por segundo. Las líneas finas (la cuadrícula del synthwave, las
+  juntas del callejón) salen de un px justo y se simplifican con la distancia: donde
+  quedarían muy juntas, una de cada dos o ninguna. De paso pesan menos en la terminal: el
+  jardín y el sistema solar bajaron de unos 38 KB a 10–12 KB por cuadro. Casi todas las demás pasaron por un pase más liviano: el cielo en
   franjas con el clima en modo pixel y todo el cuadro a escalones fijos de color. Quedan
   como estaban la portada (es la carátula) y las que ya se veían así: feria, espectro y
   fuegos artificiales.

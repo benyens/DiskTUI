@@ -7,10 +7,14 @@
 //! fugaces.
 //!
 //! La cuadrícula es una perspectiva sencilla: para cada fila del piso, la distancia al
-//! suelo es `alto de la cámara × foco / filas bajo el horizonte`. Con esa distancia se ve
-//! si el píxel cae sobre una línea del suelo, sin dibujar líneas una por una.
+//! suelo es `alto de la cámara × foco / filas bajo el horizonte`. Las líneas de lado están
+//! donde esa distancia cruza un entero; las que van hacia el fondo se pintan como tramos de
+//! px fila por fila (más largos mientras más tendidas), para que queden unidas.
 //!
-//! Con el pase de pixel art (método pixelcore): todo el cuadro a escalones fijos de color.
+//! Dibujada como pixel art (método pixelcore): cielo en franjas, el sol en ocho tonos con
+//! franjas que bajan a saltos y un halo en dos anillos, cerros de polígonos con caras planas
+//! y borde de neón, la cuadrícula en líneas de un px (a lo lejos, una de cada dos, que se
+//! apagan en una bruma de tres escalones) y palmeras con el tronco a anillos.
 
 use crate::analysis::Bands;
 use crate::canvas::Canvas;
@@ -39,17 +43,23 @@ fn hash(a: u32, b: u32) -> f32 {
     h as f32 / u32::MAX as f32
 }
 
-/// Qué tanto cae un píxel sobre una línea de una cuadrícula: `t` es la posición en
-/// casillas, `step` cuánto avanza `t` de un píxel al siguiente. 1 justo en la línea.
-fn on_line(t: f32, step: f32, width: f32) -> f32 {
-    let d = (t - t.round()).abs();
-    let crisp = (1.0 - d / (step * width).max(1e-4)).clamp(0.0, 1.0);
-    // Cuando las líneas quedan a pocos píxeles entre sí, dibujarlas una por una hace
-    // patrones raros (moiré). A esa distancia se reemplazan por su brillo promedio: el
-    // suelo lejano se ve como un resplandor parejo del color de la cuadrícula.
-    let far = smoothstep(0.22, 0.55, step);
-    let average = (step * width * 0.5).min(0.5);
-    crisp * (1.0 - far) + average * far
+/// ¿Hay una línea de la cuadrícula (un entero) entre `a` y `b`? Cada fila del piso que cruza
+/// una línea la pinta de un px, sin saltarse ninguna ni repetirla.
+fn crosses(a: f32, b: f32) -> bool {
+    a.floor() != b.floor()
+}
+
+/// Los px de una fila que pisa una línea que entra a la fila en `x0` y sale en `x1`: un px si
+/// baja casi derecha, un tramo si va tendida. Así las líneas quedan unidas fila con fila, sin
+/// huecos ni esquinas dobles.
+fn line_run(x0: f32, x1: f32) -> (i32, i32) {
+    let (lo, hi) = (x0.min(x1), x0.max(x1));
+    if hi - lo <= 1.0 {
+        let mid = ((lo + hi) / 2.0).floor() as i32;
+        (mid, mid)
+    } else {
+        ((lo + 0.5).floor() as i32, (hi - 0.5).floor() as i32)
+    }
 }
 
 struct Comet {
@@ -78,6 +88,8 @@ pub struct Synth {
     hue_target: f32,
     comets: Vec<Comet>,
     seed: u32,
+    /// Lo que se ve de `travel`: avanza a saltos, 15 veces por segundo.
+    shown: f32,
 }
 
 impl Synth {
@@ -99,6 +111,7 @@ impl Synth {
             hue_target: 0.0,
             comets: Vec::new(),
             seed,
+            shown: 0.0,
         }
     }
 
@@ -118,7 +131,11 @@ impl Synth {
         let tempo = if b.song.bpm > 0.0 { (b.song.bpm / 120.0).clamp(0.6, 1.6) } else { 1.0 };
         let target = if f.playing { tempo * (1.0 + 2.5 * b.intensity.min(1.0)) } else { 0.15 };
         self.speed += (target - self.speed) * (1.0 - (-dt / 1.5).exp());
+        let before = (self.time - dt) * 15.0;
         self.travel = (self.travel + self.speed * dt) % 1000.0;
+        if (self.time * 15.0).floor() != before.floor() {
+            self.shown = self.travel;
+        }
         self.pulse *= (-dt / 0.25).exp();
         self.flash *= (-dt / 0.6).exp();
         if f.playing {
@@ -174,24 +191,37 @@ impl Synth {
         let t = (dy / r + 1.0) / 2.0;
         if t > 0.45 {
             let k = ((t - 0.45) / 0.55).min(1.0);
-            let stripes = (t * 9.0 - self.time * 0.25).rem_euclid(1.0);
+            let time = (self.time * 8.0).floor() / 8.0;
+            let stripes = (t * 9.0 - time * 0.25).rem_euclid(1.0);
             if stripes < 0.10 + 0.5 * k {
                 return None;
             }
         }
-        let c = Rgb(1.0, 0.92, 0.35).mix(Rgb(1.0, 0.52, 0.22), smoothstep(0.1, 0.55, t)).mix(Rgb(0.95, 0.22, 0.58), smoothstep(0.5, 1.0, t));
-        Some(c.add(Rgb::WHITE, 0.25 * self.flash))
+        // Ocho tonos de arriba abajo, sin mezclas entre ellos.
+        let t = (t * 8.0).floor().min(7.0) / 7.0;
+        let c = Rgb(1.0, 0.98, 0.62)
+            .mix(Rgb(1.0, 0.90, 0.33), smoothstep(0.0, 0.3, t))
+            .mix(Rgb(1.0, 0.52, 0.22), smoothstep(0.25, 0.6, t))
+            .mix(Rgb(0.95, 0.22, 0.58), smoothstep(0.55, 1.0, t));
+        Some(c.add(Rgb::WHITE, 0.25 * (self.flash * 3.0).round() / 3.0))
     }
 
     /// Altura de los cerros (en píxeles sobre el horizonte) en la columna `x`. Al centro son
     /// bajos para que se vea el sol.
     fn ridge(&self, x: f32, w: f32, h: f32, layer: u32) -> f32 {
-        let u = x / h;
-        let s = self.seed as f32 * 0.001 + layer as f32 * 2.3;
-        let n = (u * 3.1 + s).sin() * 0.5 + (u * 7.3 - s).sin() * 0.3 + (1.0 - (u * 13.0 + s).sin().abs()) * 0.2;
-        let side = ((x - w / 2.0).abs() / (w / 2.0)).clamp(0.0, 1.0);
-        let tall = if layer == 0 { 0.16 } else { 0.10 };
-        h * tall * (0.25 + 0.75 * side) * (0.55 + 0.45 * n)
+        // Polígonos: rectas entre vértices cada `span` px, cada vértice de su alto.
+        let span = (h * 0.14).max(3.0);
+        let i = (x / span).floor();
+        let k = x / span - i;
+        // Cumbres y valles alternados; la capa de adelante, corrida media cumbre.
+        let peak = |j: f32| {
+            let n = hash(j as i32 as u32 ^ self.seed, layer + 7);
+            let side = ((j * span - w / 2.0).abs() / (w / 2.0)).clamp(0.0, 1.0);
+            let tall = if layer == 0 { 0.20 } else { 0.11 };
+            let high = (j as i32 + layer as i32).rem_euclid(2) == 0;
+            h * tall * (0.2 + 0.8 * side) * if high { 0.6 + 0.4 * n } else { 0.1 + 0.3 * n }
+        };
+        peak(i) + (peak(i + 1.0) - peak(i)) * k
     }
 
     /// Una palmera en silueta: tronco curvo y una copa de hojas largas que caen, con
@@ -206,9 +236,13 @@ impl Synth {
             let k = s as f32 / steps as f32;
             tx = base_x + lean * tall * k * k + sway * k * k * 2.0;
             ty = base_y - tall * k;
-            let thick = (3.0 - 1.8 * k).max(1.0) as i32;
+            let thick = (3.5 - 1.8 * k).max(2.0) as i32;
+            // Anillos del tronco: cada 3 px, una fila un tono más clara; y el borde que mira
+            // al sol, con un toque de su luz.
+            let ring = if s % 3 == 0 { Rgb(0.10, 0.02, 0.14) } else { dark };
+            let facing = if base_x < canvas.w as f32 / 2.0 { thick - 1 } else { 0 };
             for d in 0..thick {
-                canvas.solid(tx as i32 + d, ty as i32, dark);
+                canvas.solid(tx.round() as i32 + d, ty.round() as i32, if d == facing { Rgb(0.30, 0.06, 0.30) } else { ring });
             }
         }
         let len = tall * 0.5;
@@ -251,90 +285,133 @@ impl Scene for Synth {
             return;
         }
         let horizon = (h * HORIZON).floor();
-        let r = (h * 0.30).min(w * 0.22).max(2.0);
-        let (cx, cy) = (w / 2.0, horizon - r * 0.6);
+        let r = (h * 0.30).min(w * 0.22).max(2.0).round();
+        let (cx, cy) = ((w / 2.0).round(), (horizon - r * 0.6).round());
         let slow = (self.time * 0.5) as u32;
-        let flash = self.flash;
-        // Cielo, estrellas y sol.
+        let flash = (self.flash * 3.0).round() / 3.0;
+        let bands = 8.0;
+        let star = |x: i32, y: i32| x >= 0 && y >= 0 && hash(x as u32 ^ self.seed.wrapping_mul(3), y as u32 + 911) < 0.0015;
+        // Cielo en franjas, estrellas de un px (y unas pocas en cruz), el sol y su halo.
         canvas.clear(|x, y| {
             let (fx, fy) = (x as f32, y as f32);
             if fy >= horizon {
                 return Rgb(0.0, 0.0, 0.0);
             }
-            let v = fy / horizon;
+            let row = (fy / horizon * bands).floor();
+            let seam = (1.4 * (fx * 0.08 + row * 2.1).sin()).round();
+            let v = (((fy + seam) / horizon * bands).floor().clamp(0.0, bands - 1.0) + 0.5) / bands;
             let mut c = self.sky(v, pal).add(Rgb(1.0, 0.6, 0.9), 0.25 * flash * v);
-            if let Some(sun) = self.sun(fx + 0.5, fy + 0.5, cx, cy, r) {
-                return sun;
+            let d = ((fx + 0.5 - cx).powi(2) + (fy + 0.5 - cy).powi(2)).sqrt() - r;
+            if d < 0.0 {
+                // Dentro del disco: el sol, o en sus franjas el cielo un tono más hondo.
+                return self.sun(fx + 0.5, fy + 0.5, cx, cy, r).unwrap_or(c.mix(Rgb(0.10, 0.02, 0.18), 0.55));
             }
-            // Halo del sol, que late con el pulso.
-            let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt() - r;
-            if d > 0.0 && d < r * 0.5 {
-                c = c.add(Rgb(1.0, 0.45, 0.55), (0.26 + 0.2 * flash) * (1.0 - d / (r * 0.5)).powi(2));
+            if d < r * 0.28 {
+                c = c.add(Rgb(1.0, 0.45, 0.55), if d < r * 0.12 { 0.22 } else { 0.10 } + 0.15 * flash);
             }
-            if v < 0.7 && hash(x as u32 ^ self.seed, y as u32) < 0.010 {
-                let twinkle = hash(x as u32, slow.wrapping_add(y as u32 * 7));
-                c = c.add(Rgb::WHITE, 0.25 + 0.5 * twinkle * (1.0 - v));
+            if v < 0.7 {
+                let (xi, yi) = (x as i32, y as i32);
+                if star(xi, yi) {
+                    c = c.add(Rgb::WHITE, 0.85 * (1.0 - v));
+                } else if star(xi - 1, yi) || star(xi + 1, yi) || star(xi, yi - 1) || star(xi, yi + 1) {
+                    c = c.add(Rgb(0.8, 0.7, 1.0), 0.30 * (1.0 - v));
+                } else if hash(x as u32 ^ self.seed, y as u32) < 0.010 {
+                    let bright = hash(x as u32, slow.wrapping_add(y as u32 * 7)) > 0.3;
+                    c = c.add(Rgb::WHITE, if bright { 0.7 } else { 0.35 } * (1.0 - v));
+                }
             }
             c
         });
-        // Cerros de neón: dos capas, con el borde encendido.
+        // Cerros de polígonos: caras planas (la que mira al sol, un tono más clara) y un borde
+        // de neón de un px. Los de atrás se pierden en la bruma; los de adelante, oscuros.
         let edge = self.grid_color().mix(MAGENTA, 0.5);
         for layer in 0..2u32 {
-            let body = if layer == 0 { Rgb(0.10, 0.03, 0.18) } else { Rgb(0.06, 0.01, 0.11) };
+            let (body, rim) = if layer == 0 { (Rgb(0.17, 0.05, 0.26), 0.40) } else { (Rgb(0.07, 0.01, 0.12), 0.80) };
+            let lit = body.mix(edge, 0.22);
+            let top = |x: i32| (horizon - self.ridge(x as f32 + 0.5, w, h, layer)).round() as i32;
+            let neon = body.mix(edge, rim + 0.2 * self.beat_glow());
             for x in 0..canvas.w as i32 {
-                let top = horizon - self.ridge(x as f32, w, h, layer);
-                for y in top.ceil() as i32..horizon as i32 {
-                    // Líneas de alambre bajando por las laderas.
-                    let wire = (x + (y - top as i32) / 2).rem_euclid(7) == 0;
-                    let c = if wire { body.add(edge, 0.12) } else { body };
-                    canvas.solid(x, y, c);
+                let t = top(x);
+                let slope = self.ridge(x as f32 + 1.0, w, h, layer) - self.ridge(x as f32, w, h, layer);
+                let face = if (slope < 0.0) == ((x as f32) < cx) { lit } else { body };
+                for y in t..horizon as i32 {
+                    canvas.solid(x, y, face);
                 }
-                canvas.solid(x, top.ceil() as i32 - 1, body.mix(edge, 0.7 - 0.25 * layer as f32 + 0.3 * self.beat_glow()));
+                // El borde baja (o sube) hasta la mitad del salto con cada vecina: unido.
+                let e = t - 1;
+                let (mut from, mut to) = (e, e);
+                for n in [top(x - 1) - 1, top(x + 1) - 1] {
+                    from = from.min(e + (n - e) / 2);
+                    to = to.max(e + (n - e) / 2);
+                }
+                for y in from..=to.min(horizon as i32 - 1) {
+                    canvas.solid(x, y, neon);
+                }
             }
         }
-        // El piso: cuadrícula en perspectiva.
+        // El piso: líneas de un px; las de lado, hasta que quedarían a menos de 2,5 px entre
+        // sí. Más allá, la bruma del horizonte en tres escalones, y en el horizonte mismo una
+        // línea encendida.
         let focus = h * 0.9;
         let color = self.grid_color();
-        let glow = 0.55 + 0.45 * self.beat_glow() + 0.4 * (flash * 3.0).round() / 3.0;
-        let floor = (h - horizon).max(1.0);
+        let glow = 0.55 + 0.45 * self.beat_glow() + 0.4 * flash;
+        let along = |dy: f32| focus / dy.max(0.01) / (CELL * 2.0) + self.shown;
+        let far = (1.25 * focus / CELL).sqrt();
+        let mist = Rgb(0.95, 0.35, 0.60).mix(color, 0.3);
+        let ground = |x: i32, level: f32, line: f32| {
+            // Bajo el sol las líneas van más claras: su reflejo.
+            let off = (x as f32 + 0.5 - cx).abs();
+            let near = if off < r * 0.25 { 2.0 } else if off < r * 0.6 { 1.0 } else { 0.0 };
+            Rgb(0.04, 0.01, 0.08).add(mist, 0.11 * level).add(color.add(Rgb(1.0, 0.75, 0.85), 0.15 * near), line * glow)
+        };
         for y in horizon as i32..h as i32 {
             let dy = y as f32 - horizon + 0.5;
-            // Distancia al trozo de suelo que se ve en esta fila, y cuánto cambia por fila.
-            let z = focus / dy;
-            let dz = focus / (dy * dy);
-            // Las líneas de lado a lado van más separadas que las de fondo: se leen mejor.
-            let along = z / (CELL * 2.0) + self.travel;
-            let row_line = on_line(along, dz / (CELL * 2.0), 0.9);
-            // Niebla: cerca del horizonte las líneas se pierden.
-            let fog = smoothstep(0.0, floor * 0.35, dy);
-            let haze = Rgb(0.85, 0.30, 0.50).scale(0.22 * (1.0 - smoothstep(0.0, floor * 0.5, dy)));
+            let level = if dy < far * 0.25 {
+                3.0
+            } else if dy < far * 0.55 {
+                2.0
+            } else if dy < far {
+                1.0
+            } else {
+                0.0
+            };
+            let row_line = dy < 1.0 || (2.0 * CELL * dy * dy / focus >= 2.5 && crosses(along(dy - 0.5), along(dy + 0.5)));
             for x in 0..canvas.w as i32 {
-                let across = (x as f32 + 0.5 - w / 2.0) / dy / CELL;
-                let step = 1.0 / dy / CELL;
-                let col_line = on_line(across, step, 0.9);
-                let col_glow = on_line(across, step, 2.6) * 0.35;
-                // En pocos escalones: así una línea que avanza medio píxel no obliga a
-                // redibujar todas las filas de alrededor en cada cuadro.
-                let line = (row_line.max(col_line).max(col_glow) * 4.0).round() / 4.0;
-                // Reflejo del sol en el piso, justo debajo de él.
-                let streak = (-(x as f32 - cx).abs() / (r * 0.5)).exp() * (1.0 - dy / floor) * 0.25;
-                let mut c = Rgb(0.04, 0.01, 0.08).add(haze, 1.0).add(Rgb(1.0, 0.4, 0.6), streak);
-                c = c.add(color, line * glow * fog);
-                canvas.solid(x, y, c);
+                canvas.solid(x, y, ground(x, level, if row_line { 1.0 } else { 0.0 }));
+            }
+            // Las líneas hacia el fondo, unidas fila con fila. Cada una pisa más px por fila
+            // mientras más tendida va; cuando quedarían muy juntas para lo que pisan, solo una
+            // de cada dos (y así), y se van apagando en la bruma.
+            let gap = CELL * dy;
+            let n = ((w / 2.0) / gap).ceil() as i32 + 1;
+            for n in -n..=n {
+                let tread = (n as f32 * CELL).abs().max(1.0);
+                let mut every = 1;
+                while (every as f32) * gap < 3.0 * tread && every < 64 {
+                    every *= 2;
+                }
+                if n % every != 0 {
+                    continue;
+                }
+                let (from, to) = line_run(w / 2.0 + n as f32 * CELL * (dy - 0.5), w / 2.0 + n as f32 * CELL * (dy + 0.5));
+                for x in from.max(0)..=to.min(canvas.w as i32 - 1) {
+                    canvas.solid(x, y, ground(x, level, 1.0 - 0.25 * level));
+                }
             }
         }
-        // Palmeras a los lados, meciéndose con los graves.
-        let sway = (self.time * 0.7).sin() * 1.5 + self.bands.bass.min(1.0) * 1.2;
-        self.draw_palm(canvas, w * 0.07, -0.18, h * 0.78, sway);
-        self.draw_palm(canvas, w * 0.92, 0.16, h * 0.66, sway * 0.8);
-        // Estrellas fugaces.
+        // Palmeras a los lados, meciéndose de a px con los graves.
+        let time = (self.time * 8.0).floor() / 8.0;
+        let sway = ((time * 0.7).sin() * 1.5 + (self.bands.bass.min(1.0) * 4.0).round() / 4.0 * 1.2).round();
+        self.draw_palm(canvas, (w * 0.07).round(), -0.18, (h * 0.78).round(), sway);
+        self.draw_palm(canvas, (w * 0.92).round(), 0.16, (h * 0.66).round(), (sway * 0.8).round());
+        // Estrellas fugaces: cabeza y cola de px en tres tonos.
         for c in &self.comets {
-            let fade = (1.0 - c.age / 1.6).max(0.0);
+            let fade = ((1.0 - c.age / 1.6).max(0.0) * 3.0).ceil() / 3.0;
             for k in 0..10 {
                 let back = k as f32 * 0.012;
-                let (x, y) = ((c.x - c.vx * back) * w, (c.y - c.vy * back) * h);
+                let (x, y) = (((c.x - c.vx * back) * w).round(), ((c.y - c.vy * back) * h).round());
                 if y < horizon {
-                    canvas.paint(x as i32, y as i32, Rgb(1.0, 0.95, 1.0), fade * (1.0 - k as f32 / 10.0));
+                    canvas.paint(x as i32, y as i32, Rgb(1.0, 0.95, 1.0), fade * [1.0, 0.6, 0.3][(k * 3 / 10).min(2)]);
                 }
             }
         }
@@ -397,11 +474,28 @@ mod tests {
 
     #[test]
     fn lines_are_found_without_drawing_them() {
-        assert!((on_line(3.0, 0.1, 1.0) - 1.0).abs() < 1e-5);
-        assert_eq!(on_line(3.5, 0.1, 1.0), 0.0);
-        // Lejos, con las líneas muy juntas, un brillo parejo en vez de líneas sueltas.
-        assert!((on_line(3.5, 0.95, 1.0) - on_line(3.0, 0.95, 1.0)).abs() < 0.05);
-        assert!(on_line(3.05, 0.1, 1.0) > 0.4);
+        assert!(crosses(2.9, 3.1));
+        assert!(crosses(4.2, 2.8));
+        assert!(!crosses(3.1, 3.9));
+    }
+
+    #[test]
+    fn steep_grid_lines_stay_joined() {
+        // Fila tras fila, cada tramo empieza junto a donde terminó el anterior: sin huecos ni
+        // px repetidos, sea la línea casi derecha o muy tendida.
+        // Como en el piso: pendientes de a `CELL`, bordes de fila en medios px exactos.
+        for slope in [0.25, 0.75, 1.0, 1.75, 4.25] {
+            let mut last: Option<(i32, i32)> = None;
+            for k in 0..30 {
+                let edge = |k: i32| 7.5 + slope * k as f32;
+                let (a, b) = line_run(edge(k), edge(k + 1));
+                assert!(b >= a);
+                if let Some((_, prev)) = last {
+                    assert!((0..=1).contains(&(a - prev)), "pendiente {slope}, fila {k}: {a} tras {prev}");
+                }
+                last = Some((a, b));
+            }
+        }
     }
 
     #[test]
